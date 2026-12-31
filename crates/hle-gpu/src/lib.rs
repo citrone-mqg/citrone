@@ -167,6 +167,7 @@ mod texture;
 mod titleviews;
 mod turn;
 pub mod planes;
+pub mod playtime;
 mod stall;
 pub mod streamed;
 pub mod tablefill;

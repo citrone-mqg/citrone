@@ -49,12 +49,16 @@
 #   -MemoryRun <file>        keeps what the window measured of a start that ran the title (its numbers in
 #                            that file) in %LOCALAPPDATA%\hle\memory.ini
 #   -Caches                  the cache folder and what emptying it removes, as JSON (the Engine tab)
+#                            (-DriverBytes <n>: what the graphics driver keeps of them, counted by the window)
 #   -EmptyCaches             empties them (not while hle.exe runs) and says how it went, as JSON
+#                            (-Part pipelines|shaders|textures: only that one; all: pipelines and shaders)
 #   -UpdateCheck -Built <c>  the public repository's newest commit against <c> (the commit the window was
 #                            built from) and what an update needs on this PC, as JSON (the Updates tab)
 #   -Update -State <f> -Log <f>  moves this repository to that commit and builds the engine and the window,
 #                            its progress in the -State file and its lines in the -Log file; everything put
 #                            back when a step fails (the window's Update now, after the user said yes)
+#   -Update -Rollback ...    puts back the version the last update replaced, kept in .previous (a ready-made
+#                            copy) or target\previous (a Git copy); the one left is kept in its place
 #   -Update -EngineOnly ...  only builds target\release\hle.exe from the files here, no download (the window
 #                            does it by itself when hle.exe is missing); a ready-made copy is put back whole
 #   -ScreenCheck [-Screens <json>]  the screen the title opens on and what Match this screen picks, as JSON;
@@ -95,9 +99,12 @@ param(
     [string]$MemoryRun = '',
     [switch]$Caches,
     [switch]$EmptyCaches,
+    [string]$Part = 'all',
+    [long]$DriverBytes = -1,
     [switch]$UpdateCheck,
     [switch]$Update,
     [switch]$EngineOnly,
+    [switch]$Rollback,
     [string]$Built = '',
     [switch]$ScreenCheck,
     [string]$Screens = ''
@@ -134,7 +141,7 @@ $options = [ordered]@{
     FrameRate       = @(@('title', '30 fps (game default)'), @('40', '40 fps'), @('60', '60 fps'), @('120', '120 fps'), @('240', '240 fps'),
         @('unlimited', 'Unlimited'))
     Hdr             = @(@('off', 'Off'), @('on', 'On'))
-    Counter         = @(@('off', 'Off (F9 in game)'), @('small', 'Small'), @('medium', 'Detailed'))
+    Counter         = @(@('off', 'Off (F9 in game)'), @('fps', 'Only fps'), @('small', 'One line'), @('medium', 'Full'))
     Fsr             = @(@('auto', 'Automatic'), @('off', "Off (game's upscaler)"),
         @('native', 'Native AA (100 %)'), @('quality', 'Quality (67 %)'), @('balanced', 'Balanced (58 %)'),
         @('performance', 'Performance (50 %)'))
@@ -220,7 +227,7 @@ $help = @{
     Window          = "Fullscreen without borders, or a window (HLE_DISPLAY_MODE); Alt+Enter switches in game. Automatic: borderless, unless this PC sets HLE_DISPLAY_MODE or HLE_FULLSCREEN=0."
     FrameRate       = "The most frames per second the game runs at (HLE_FRAME_RATE). Unlimited: up to 1000, without waiting for the screen (tearing where Windows allows it). Frame generation adds its frames on top."
     Hdr             = 'HDR10 output: brighter highlights, deeper colour (HLE_HDR). Needs an HDR screen with HDR on in Windows display settings.'
-    Counter         = 'The performance overlay from the first frame: fps, frame time and the engine''s counters (HLE_PERF_OVERLAY). F9 shows and hides it in game.'
+    Counter         = 'The performance overlay from the first frame: only the fps, one line, or the full panel (HLE_PERF_OVERLAY). F9 goes through the three and off in game.'
     Fsr             = "AMD FSR draws at a lower resolution and upscales: more fps, a little less sharp (HLE_UPSCALER). Automatic: Performance (50 %) when AMD's DLLs are found, else the game's upscaler. Native AA: full resolution, FSR as anti-aliasing only."
     FrameGen        = "Adds generated frames between the game's own (HLE_FRAME_GENERATION): smoother, slightly more input delay. Needs AMD FSR on; not with AFMF in AMD Software. Best from 50 fps up."
     AntiLag         = 'AMD Anti-Lag 2 lowers input delay by reading your input as late as possible (HLE_ANTILAG2). Not active while frame generation runs.'
@@ -1234,16 +1241,34 @@ function Clear-ForeignPaths {
     }
 }
 
-# The cache folder the program uses: HLE_CACHE_DIR (when its drive is here), cache_dir in hle.toml
+# The folder the player moved the caches to from the window (launcher-care.txt, CacheDir), '' when none
+# or when its drive is not here now (the caches are then where they would be without it).
+function Get-MovedCacheDir {
+    $dir = [string](Read-KeyFile (Join-Path $kept 'launcher-care.txt')).CacheDir
+    if (-not $dir) { return '' }
+    $root = ''
+    try { $root = [IO.Path]::GetPathRoot($dir) } catch { }
+    $(if ($root -and (Test-Path -LiteralPath $root)) { $dir } else { '' })
+}
+
+# Whether the cache folder is named by a setting (HLE_CACHE_DIR, in the extra settings or in Windows): the
+# window then does not move it.
+function Test-CacheDirNamed($S) { [bool]((Get-MoreValue $S 'HLE_CACHE_DIR') -or $env:HLE_CACHE_DIR) }
+
+# The cache folder the program uses: HLE_CACHE_DIR (in the extra settings, or in Windows when its drive is
+# here), the one the player moved the caches to, cache_dir in hle.toml
 # (a relative one from the repository's folder, where starts run), else %LOCALAPPDATA%\hle\cache,
-# as crates\hle-core\src\config.rs.
+# as crates\hle-core\src\config.rs. The window reads it the same way (launcher\src\pc.rs, cache_dir).
 function Get-CacheDir($S) {
+    $typed = Get-MoreValue $S 'HLE_CACHE_DIR'
+    if ($typed) { return $typed }
     $dir = $env:HLE_CACHE_DIR
     if ($dir) {
         $root = ''
         try { $root = [IO.Path]::GetPathRoot($dir) } catch { }
         if ($root -and -not (Test-Path -LiteralPath $root)) { $dir = '' }
     }
+    if (-not $dir) { $dir = Get-MovedCacheDir }
     if (-not $dir) { $dir = Get-ConfigValue (Get-ConfigPath $S) 'cache_dir' }
     if ($dir) { return $(if ([IO.Path]::IsPathRooted($dir)) { $dir } else { Join-Path $repo $dir }) }
     Join-Path $env:LOCALAPPDATA 'hle\cache'
@@ -1407,8 +1432,10 @@ function Get-PlayArgs($S, [bool]$CachesOnly) {
     if ($S.Hdr -eq 'on' -and $S.HdrMaxNits -ne 'auto') { $more.HLE_HDR_MAX_NITS = $S.HdrMaxNits }
     if ($S.Hdr -eq 'on' -and $S.HdrPaperWhite -ne 'auto') { $more.HLE_HDR_PAPER_WHITE = $S.HdrPaperWhite }
     $more.HLE_SHARPENING = $S.Sharpening
-    # (HLE_FSR_VERSION already in the environment goes first, as in the engine.)
-    if ($S.FsrVersion -ne 'auto' -and -not $env:HLE_FSR_VERSION) { $more.HLE_FSR_VERSION = $S.FsrVersion }
+    # (HLE_FSR_VERSION already in the environment goes first, as in the engine; passed, as play.ps1 starts
+    # with a clean environment.)
+    if ($env:HLE_FSR_VERSION) { $more.HLE_FSR_VERSION = $env:HLE_FSR_VERSION }
+    elseif ($S.FsrVersion -ne 'auto') { $more.HLE_FSR_VERSION = $S.FsrVersion }
     $more.HLE_TEXTURE_DETAIL = $S.TextureDetail
     $more.HLE_EXPOSURE = $S.Exposure
     $more.HLE_HUD_SCALE = $S.HudScale
@@ -1440,6 +1467,167 @@ function Get-PlayArgs($S, [bool]$CachesOnly) {
     }
     if ($more.Count) { $a.More = $more }
     $a
+}
+
+# What a start also passes, without being a choice (so not in the line the window shows, nor among the
+# switches of a report): the folder the caches were moved to, and the choices the engine writes beside the
+# most of the card's memory the run used (card-memory.txt), for the window to know which picture took it.
+function Add-RunOnly($A, $S) {
+    if (-not $A.More) { $A.More = @{} }
+    if (-not (Test-CacheDirNamed $S)) {
+        $moved = Get-MovedCacheDir
+        if ($moved) { $A.More.HLE_CACHE_DIR = $moved }
+    }
+    $note = @(@('upscaler', $S.Fsr), @('resolution', $S.Output), @('texture_detail', $S.TextureDetail) |
+            Where-Object { "$($_[1])" -match '^[A-Za-z0-9._-]{1,32}$' } | ForEach-Object { "$($_[0])=$($_[1])" }) -join ';'
+    if ($note) { $A.More.HLE_CARD_MEMORY_NOTE = $note }
+}
+
+# The engine setting that decides each choice when it is named by hand (the extra settings, or the Lab's
+# engine tests): it is passed over the choice's own, so the row then changes nothing. The first named wins.
+$forcing = [ordered]@{
+    Window = @('HLE_DISPLAY_MODE'); Output = @('HLE_RESOLUTION'); Fsr = @('HLE_UPSCALER', 'HLE_UPSCALER_SCALE'); Dlss = @('HLE_UPSCALER')
+    FrameGen = @('HLE_FRAME_GENERATION'); FidelityFX = @('HLE_FSR_PATH'); FrameRate = @('HLE_FRAME_RATE'); SkipMovies = @('HLE_SKIP_BINK')
+    Cores = @('HLE_CORES'); PipelineThreads = @('HLE_PRELOAD_THREADS'); EmptyLists = @('HLE_SKIP_EMPTY_LISTS'); Counter = @('HLE_PERF_OVERLAY')
+    Preset = @('HLE_PRESET'); Hdr = @('HLE_HDR'); AntiLag = @('HLE_ANTILAG2'); Controls = @('HLE_CONTROLS'); Prompts = @('HLE_PROMPTS')
+    Language = @('HLE_LANGUAGE'); GameLanguage = @('HLE_GAME_LANGUAGE'); Mods = @('HLE_NO_MODS'); FrameTimes = @('HLE_FRAMETIMES')
+    Stretch = @('HLE_STRETCH'); NoTearing = @('HLE_NO_TEARING'); HdrMaxNits = @('HLE_HDR_MAX_NITS'); HdrPaperWhite = @('HLE_HDR_PAPER_WHITE')
+    Sharpening = @('HLE_SHARPENING'); FsrVersion = @('HLE_FSR_VERSION'); TextureDetail = @('HLE_TEXTURE_DETAIL'); Exposure = @('HLE_EXPOSURE')
+    HudScale = @('HLE_HUD_SCALE'); HudPlacement = @('HLE_HUD_PLACEMENT'); MouseSens = @('HLE_MOUSE_SENS'); MouseInvertY = @('HLE_MOUSE_INVERT_Y')
+    DsTriggers = @('HLE_DS_TRIGGERS'); DsHaptics = @('HLE_DS_HAPTICS'); VehicleCamera = @('HLE_VEHICLE_AUTO_CENTER')
+    KeyboardDriving = @('HLE_KEYBOARD_DRIVING'); DataDir = @('HLE_DATA_DIR'); NoRayTracing = @('HLE_ALLOW_NO_RT')
+}
+
+# The choices another setting decides in place of (-Facts, forced): choice -> the setting's name and value.
+function Get-ForcedChoices($S) {
+    $typed = @{}
+    foreach ($pair in (@("$($S.LabEngine)" -split ';') + @("$($S.More)" -split ';'))) {
+        $k, $v = $pair -split '=', 2
+        if ($null -ne $v -and $k.Trim() -match '^HLE_[A-Za-z0-9_]+$') { $typed[$k.Trim()] = $v.Trim().Trim("'", '"') }
+    }
+    $out = [ordered]@{}
+    foreach ($choice in $forcing.Keys) {
+        foreach ($name in $forcing[$choice]) {
+            if ($typed.ContainsKey($name)) { $out[$choice] = [ordered]@{ by = $name; value = [string]$typed[$name] }; break }
+        }
+    }
+    # The two of Windows' own that go before a choice.
+    if (-not $out.Contains('FsrVersion') -and $env:HLE_FSR_VERSION) { $out.FsrVersion = [ordered]@{ by = 'HLE_FSR_VERSION'; value = [string]$env:HLE_FSR_VERSION } }
+    $warm = $(if ($typed.ContainsKey('HLE_DRIVER_CACHE_WARM')) { $typed['HLE_DRIVER_CACHE_WARM'] } else { $env:HLE_DRIVER_CACHE_WARM })
+    if ("$warm".Trim() -eq '0') { $out.DriverCache = [ordered]@{ by = 'HLE_DRIVER_CACHE_WARM'; value = '0' } }
+    $out
+}
+
+# What the choices that need something of this PC, or of each other, come to at the next start (-Facts,
+# effective): choice -> on, off or blocked, and why in a few words. One that cannot be told is left out.
+function Get-EffectiveChoices($S, $Forced) {
+    $e = [ordered]@{}
+    $say = { param($Key, $State, $Why) $e[$Key] = [ordered]@{ state = $State; why = $Why } }
+    # The value a start gets for a choice: the one that forces it, else its own.
+    $has = { param($Key) $(if ($Forced.Contains($Key)) { [string]$Forced[$Key].value } else { [string]$S[$Key] }) }
+    $offWord = { param($V) "$V".Trim() -in @('', '0', 'off', 'false', 'no') }
+    # (A card whose maker is not known is not said to lack anything.)
+    $card = Get-CardVendor
+    $amd = $card -eq 0x1002
+    $ffx = (Find-FidelityFX $S).Path
+
+    # Who upscales. (Fsr forced by the size alone keeps the choice's upscaler.)
+    $named = $(if ($Forced.Contains('Dlss')) { "$($Forced.Dlss.value)".Trim().ToLowerInvariant() } else { '' })
+    $by = switch ($named) {
+        { $_ -in @('off', '0') } { 'off'; break }
+        { $_ -in @('dlss', '1') } { 'dlss'; break }
+        { $_ -in @('fsr', '2') } { 'fsr'; break }
+        { $_ -in @('dittosr', '3') } { 'other'; break }
+        default { $(if ($S.Fsr -eq 'off') { 'off' } elseif (Test-DlssUsed $S) { 'dlss' } else { 'fsr' }) }
+    }
+    $size = $(if ($S.Fsr -in @('auto', 'off')) { 'performance' } else { $S.Fsr })
+    if ($Forced.Contains('Fsr') -and $Forced.Fsr.by -eq 'HLE_UPSCALER_SCALE') { $size = $Forced.Fsr.value }
+    $sizeName = [string]($options.Fsr | Where-Object { $_[0] -eq $size } | ForEach-Object { $_[1] } | Select-Object -First 1)
+    if (-not $sizeName) { $sizeName = "$size" }
+    $missing = $by -eq 'fsr' -and -not $ffx
+    if ($missing) {
+        & $say 'Fsr' $(if ($S.Fsr -eq 'auto' -and -not $named) { 'off' } else { 'blocked' }) "AMD's files are not here: the game's own upscaler does it."
+    } else {
+        switch ($by) {
+            'off' { & $say 'Fsr' 'off' "The game's own upscaler does it." }
+            'dlss' { & $say 'Fsr' 'on' "NVIDIA's DLSS does it: $sizeName." }
+            'fsr' { & $say 'Fsr' 'on' "AMD FSR does it: $sizeName." }
+            default { & $say 'Fsr' 'on' "Another upscaler does it: $sizeName." }
+        }
+    }
+
+    $frames = (& $has 'FrameGen').Trim().ToLowerInvariant()
+    $adds = -not (& $offWord $frames)
+    if (-not $adds) { & $say 'FrameGen' 'off' 'No frames are added.' }
+    elseif ($by -eq 'off') { $adds = $false; & $say 'FrameGen' 'blocked' 'It needs upscaling on.' }
+    elseif ($by -eq 'fsr' -and -not (Test-FileIn $ffx 'amd_fidelityfx_framegeneration_dx12.dll')) { $adds = $false; & $say 'FrameGen' 'blocked' "AMD's file for it is not here." }
+    else { & $say 'FrameGen' 'on' 'It adds frames between the game''s own.' }
+
+    if (-not $card) { }
+    elseif (-not (Test-DlssCard)) { & $say 'Dlss' 'blocked' 'It needs an NVIDIA RTX card.' }
+    elseif ($by -eq 'dlss') { & $say 'Dlss' 'on' 'It does the upscaling.' }
+    elseif ($S.Dlss -eq 'off' -and -not $named) { & $say 'Dlss' 'off' 'AMD FSR does the upscaling.' }
+    elseif ($by -eq 'off') { & $say 'Dlss' 'blocked' 'Upscaling is off.' }
+    elseif ($named) { & $say 'Dlss' 'blocked' 'The extra settings name another upscaler.' }
+    elseif ($S.FrameGen -ne 'off') { & $say 'Dlss' 'blocked' 'With frame generation on, AMD FSR does the upscaling.' }
+    else { & $say 'Dlss' 'blocked' 'Its file is not on this PC yet.' }
+
+    if (& $offWord (& $has 'AntiLag')) { & $say 'AntiLag' 'off' 'Your input is read as usual.' }
+    elseif (-not $card) { }
+    elseif (-not $amd) { & $say 'AntiLag' 'blocked' 'It needs an AMD card.' }
+    elseif ($adds) { & $say 'AntiLag' 'blocked' 'It rests while frame generation is on.' }
+    else { & $say 'AntiLag' 'on' 'Your input is read as late as possible.' }
+
+    if ($by -ne 'fsr' -or $missing) { & $say 'FsrVersion' 'blocked' 'AMD FSR is not doing the upscaling.' }
+    else {
+        $v = (& $has 'FsrVersion').Trim()
+        & $say 'FsrVersion' 'on' $(if ($v -in @('', 'auto')) { 'The newest one for this card.' } else { "FSR $v is asked for." })
+    }
+
+    if (& $offWord (& $has 'Sharpening')) { & $say 'Sharpening' 'off' 'The picture is not sharpened.' }
+    elseif ($by -eq 'off' -or $missing) { & $say 'Sharpening' 'blocked' "The game's own upscaler has none." }
+    elseif ($by -ne 'other') { & $say 'Sharpening' 'on' 'The upscaled picture is sharpened.' }
+
+    # HDR: whether Windows has it on, as the window read it (HLE_LAUNCHER_HDR; not told, not said).
+    $hdr = -not (& $offWord (& $has 'Hdr'))
+    if (-not $hdr) { & $say 'Hdr' 'off' 'The picture is in normal range.' }
+    elseif ($env:HLE_LAUNCHER_HDR -eq '0') { $hdr = $false; & $say 'Hdr' 'blocked' 'HDR is off in Windows for this screen.' }
+    elseif ($env:HLE_LAUNCHER_HDR -eq '1') { & $say 'Hdr' 'on' 'HDR is on in Windows too.' }
+    foreach ($k in 'HdrMaxNits', 'HdrPaperWhite') {
+        if (-not $hdr -and (& $has $k) -ne 'auto') { & $say $k 'blocked' 'HDR is not on.' }
+    }
+
+    if (& $offWord $(if ($Forced.Contains('Mods')) { $Forced.Mods.value } elseif ($S.Mods -eq 'off') { '1' } else { '0' })) { & $say 'Mods' 'on' 'Those in the mods folder are loaded.' }
+    else { & $say 'Mods' 'off' 'None is loaded.' }
+
+    $lists = $(if ($Forced.Contains('EmptyLists')) { "$($Forced.EmptyLists.value)".Trim() -ne '0' } else { $S.EmptyLists -eq 'skip' })
+    if (-not $lists) { & $say 'EmptyLists' 'off' 'Every list is sent.' }
+    elseif (-not (& $offWord (Get-MoreValue $S 'HLE_D3D12_DRED')) -or (-not (& $offWord (Get-MoreValue $S 'HLE_CARD_TIMES')) -and (& $offWord (Get-MoreValue $S 'HLE_CARD_SKIP_EMPTY')))) {
+        & $say 'EmptyLists' 'blocked' 'A test that is on needs every list sent.'
+    }
+    else { & $say 'EmptyLists' 'on' 'The empty ones are left out.' }
+
+    # The radar's two: on an ultrawide picture only.
+    $output = (& $has 'Output')
+    if ($output -eq 'screen') { $output = Get-ScreenMode }
+    $wide = $output -match '^(\d+)x(\d+)$' -and [double]$Matches[1] / [math]::Max(1.0, [double]$Matches[2]) -gt 1.9
+    foreach ($k in 'HudScale', 'HudPlacement') {
+        if ((& $has $k) -in @('100%', 'centered')) { continue }
+        if ($wide) { & $say $k 'on' 'The picture is ultrawide.' } else { & $say $k 'blocked' 'It needs an ultrawide resolution.' }
+    }
+
+    if ($S.DriverCache -eq 'cold' -or $Forced.Contains('DriverCache')) { & $say 'DriverCache' 'off' 'The driver reads it in game.' }
+    elseif (-not $card) { }
+    elseif (-not $amd) { & $say 'DriverCache' 'blocked' 'It needs an AMD card.' }
+    else { & $say 'DriverCache' 'on' 'It is read while you wait here.' }
+
+    # Ray tracing, by the card's family as the window knows it (HLE_LAUNCHER_RT; not told, not said).
+    if ($env:HLE_LAUNCHER_RT -eq '1') { & $say 'NoRayTracing' 'off' 'This card has ray tracing: not needed.' }
+    elseif ($env:HLE_LAUNCHER_RT -eq '0') {
+        $goes = $(if ($Forced.Contains('NoRayTracing')) { -not (& $offWord $Forced.NoRayTracing.value) } else { $S.NoRayTracing -ne 'stop' })
+        if ($goes) { & $say 'NoRayTracing' 'on' 'The game starts without ray tracing: not tested.' } else { & $say 'NoRayTracing' 'off' 'Without ray tracing the game does not start.' }
+    }
+    $e
 }
 
 function Format-PlayArgs($A) {
@@ -1692,6 +1880,7 @@ function Invoke-Start($S, [bool]$CachesOnly) {
         return 0
     }
     & $say $line
+    Add-RunOnly $a $S
     foreach ($w in @(Get-Warnings $S)) { & $say "  $w" 'Yellow' }
     $refused = ''
     if (Get-Process -Name hle -ErrorAction SilentlyContinue) { $refused = 'hle.exe is running already: one start at a time. Nothing started.' }
@@ -2052,9 +2241,15 @@ function Get-CacheFacts($S) {
     $book = @('created-pipelines.bin', 'created-shaders.bin', 'drawn-pipelines.txt' | ForEach-Object { Join-Path $dir "pipelines\$_" } | Where-Object { Test-Path -LiteralPath $_ })
     $bookBytes = 0L
     foreach ($b in $book) { $bookBytes += (Get-Item -LiteralPath $b).Length }
+    $textures = Join-Path $dir 'dstorage'
     [ordered]@{
         dir = $dir
         there = [bool](Test-Path -LiteralPath $dir)
+        # What each part weighs, in bytes; the driver's own as the window counted it (null: not known).
+        bytes = [ordered]@{ pipelines = [long]$sum.library.Bytes; shaders = [long]$sum.translations.Bytes
+            driver = $(if ($DriverBytes -ge 0) { $DriverBytes } else { $null })
+            textures = $(if (Test-Path -LiteralPath $textures) { [long](Measure-Bytes $textures).Bytes } else { [long]0 }) }
+        canMove = -not (Test-CacheDirNamed $S)
         shaders = (& $say $sum.translations)
         pipes = (& $say $sum.library)
         book = $(if ($book.Count) { "$(Format-Bytes $bookBytes): kept when the caches are emptied" } else { 'none yet: written as the title plays' })
@@ -2063,19 +2258,27 @@ function Get-CacheFacts($S) {
 }
 
 # Empties the caches that are made again by themselves (Get-CacheParts; -EmptyCaches, after the
-# window asked): not while hle.exe runs. How it went: @{ text; level }.
-function Clear-Caches($S) {
+# window asked): not while hle.exe runs. $Which: pipelines, shaders or textures alone, anything else the
+# pipelines and the shaders. How it went: @{ text; level }.
+function Clear-Caches($S, [string]$Which = 'all') {
     if (Get-Process -Name hle -ErrorAction SilentlyContinue) {
         return [ordered]@{ text = 'Not emptied: hle.exe is running.'; level = 'warn' }
     }
-    $parts = @(Get-CacheParts (Get-CacheDir $S))
+    $dir = Get-CacheDir $S
+    $parts = @(switch ($Which) {
+            'pipelines' { Get-CacheParts $dir | Where-Object { $_.What -eq 'library' } }
+            'shaders' { Get-CacheParts $dir | Where-Object { $_.What -eq 'translations' } }
+            # The game's textures as they were unpacked: made again while you play.
+            'textures' { @{ Path = (Join-Path $dir 'dstorage'); What = 'textures' } | Where-Object { Test-Path -LiteralPath $_.Path } }
+            default { Get-CacheParts $dir }
+        })
     if (-not $parts.Count) { return [ordered]@{ text = 'Nothing to empty.'; level = '' } }
     $failed = @()
     foreach ($part in $parts) {
         try { Remove-Item -LiteralPath $part.Path -Recurse -Force -ErrorAction Stop } catch { $failed += (Split-Path $part.Path -Leaf) }
     }
     if ($failed.Count) { return [ordered]@{ text = "Not all emptied (in use?): $($failed -join ', ')."; level = 'warn' } }
-    [ordered]@{ text = 'Emptied: the next start makes them again.'; level = 'ok' }
+    [ordered]@{ text = $(if ($Which -eq 'textures') { 'Emptied: made again while you play.' } elseif ($Which -in 'pipelines', 'shaders') { 'Emptied: the next start makes it again.' } else { 'Emptied: the next start makes them again.' }); level = 'ok' }
 }
 
 # ---------------------------------------------------------------------------
@@ -2110,6 +2313,84 @@ function Read-ReleaseText([string]$Name) {
         $web.Encoding = [Text.Encoding]::UTF8
         $web.DownloadString("$releaseSource/$Name")
     } finally { $web.Dispose() }
+}
+
+# The team's own words, when there are any: docs/note.txt of the public repository (note.txt beside a
+# release in a folder), plain text; lines that begin with # are left out. $null for none, and for any trouble.
+function Read-Note {
+    try {
+        if (Test-Path -LiteralPath $releaseSource -PathType Container) {
+            $f = @('note.txt', 'docs\note.txt' | ForEach-Object { Join-Path $releaseSource $_ } | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf })
+            if (-not $f.Count) { return $null }
+            $text = [IO.File]::ReadAllText($f[0])
+        } else {
+            if ($updateSource -notmatch '^https://github\.com/([\w-]+/[\w.-]+?)(\.git)?/?$') { return $null }
+            [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+            $req = [Net.HttpWebRequest]::Create("https://raw.githubusercontent.com/$($Matches[1])/$updateBranch/docs/note.txt")
+            $req.UserAgent = 'Citrone'
+            $req.Timeout = 5000
+            $req.ReadWriteTimeout = 5000
+            $web = $req.GetResponse()
+            try {
+                $in = $web.GetResponseStream()
+                $buf = New-Object byte[] 4096
+                $got = 0
+                while ($got -lt $buf.Length -and ($n = $in.Read($buf, $got, $buf.Length - $got)) -gt 0) { $got += $n }
+                $text = [Text.Encoding]::UTF8.GetString($buf, 0, $got)
+            } finally { $web.Dispose() }
+        }
+        $lines = @($text -split '\r?\n' | Where-Object { $_ -notmatch '^\s*#' } | ForEach-Object { ($_ -replace '\p{C}', '').TrimEnd() })
+        $text = ($lines -join "`n").Trim()
+        if ($text.Length -gt 600) { $text = $text.Substring(0, 600).TrimEnd() }
+        if ($text) { $text } else { $null }
+    } catch { $null }
+}
+
+# Why something failed, as one word (the window has the plain ones for it: updates.rs), by the number
+# Windows gives the failure; '' when it does not tell.
+function Get-FailureKind($Problem) {
+    $e = $(if ($Problem -is [Management.Automation.ErrorRecord]) { $Problem.Exception } else { $Problem })
+    while ($e) {
+        if ($e -is [Net.WebException] -or $e -is [Net.Sockets.SocketException]) { return 'network' }
+        switch ('{0:X8}' -f $e.HResult) {
+            '80070070' { return 'disk' }
+            '80070027' { return 'disk' }
+            '800700E1' { return 'virus' }
+            '800700E2' { return 'virus' }
+            '80070020' { return 'inuse' }
+            '80070021' { return 'inuse' }
+            '80070005' { return 'denied' }
+        }
+        $e = $e.InnerException
+    }
+    ''
+}
+
+# The version an update replaced: its files are in $Dir\files, and previous.json, written last, says what
+# they are (sizes, SHA-256), which version, when it was replaced and, for a Git copy, its commit ($Head)
+# and the one that took its place ($To).
+function Write-Previous([string]$Dir, [string]$Version, [string]$Head, [string]$To) {
+    $root = (Get-Item -LiteralPath (Join-Path $Dir 'files') -Force).FullName.TrimEnd('\') + '\'
+    $files = @(Get-ChildItem -LiteralPath $root -Recurse -File -Force | ForEach-Object {
+            [ordered]@{ path = 'files\' + $_.FullName.Substring($root.Length); bytes = $_.Length; sha256 = (Get-FileHash -Algorithm SHA256 -LiteralPath $_.FullName).Hash }
+        })
+    $j = [ordered]@{ version = $Version; when = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds(); head = $Head; to = $To; files = $files } | ConvertTo-Json -Depth 4 -Compress
+    [IO.File]::WriteAllText((Join-Path $Dir 'previous.json'), $j, (New-Object Text.UTF8Encoding $false))
+}
+
+# previous.json of $Dir when every file it lists is there as it was put; else $null.
+function Read-Previous([string]$Dir) {
+    try { $p = [IO.File]::ReadAllText((Join-Path $Dir 'previous.json')) | ConvertFrom-Json } catch { return $null }
+    $list = @($p.files | Where-Object { $_ })
+    if (-not $list.Count -or -not $p.version) { return $null }
+    foreach ($x in $list) {
+        $r = [string]$x.path
+        if ($r -notmatch '^files\\' -or $r -match '(^|\\)\.\.(\\|$)' -or $r.Contains(':')) { return $null }
+        $at = Join-Path $Dir $r
+        if (-not (Test-Path -LiteralPath $at -PathType Leaf) -or (Get-Item -LiteralPath $at -Force).Length -ne [long]$x.bytes) { return $null }
+        if ((Get-FileHash -Algorithm SHA256 -LiteralPath $at).Hash -ne [string]$x.sha256) { return $null }
+    }
+    $p
 }
 
 # CHANGELOG.md of this copy: its versions' headings.
@@ -2159,18 +2440,22 @@ function Get-ReleaseFacts {
     $f.state = 'available'
     $f.text = "Update available: version $($f.latest) ($([math]::Round($f.bytes / 1MB)) MB, ready to use: nothing is built on this PC)."
     $f.canUpdate = -not $f.running
+    # Each release says which shaders it makes (shaders); one that does not say leaves it unknown.
+    if ($mine.shaders -and $new.shaders) { $f.keepsShaders = [string]$mine.shaders -eq [string]$new.shaders }
     $f
 }
 
 # -Update for a ready-made copy: the zip downloaded (with its progress), its size and SHA-256 checked, its
 # files put in place of this copy's (the old ones kept aside in .update-backup until every new one is in;
 # the running window's exe renamed .old, which the new window removes), the files the new version has not
-# any more taken away. On a failure everything goes back.
-function Invoke-ReleaseUpdate($Say, $SetState, $Progress) {
+# any more taken away. On a failure everything goes back. The version replaced stays in .previous, one
+# only; $Back puts that one back the same way, nothing downloaded, and keeps the one it replaces.
+function Invoke-ReleaseUpdate($Say, $SetState, $Progress, [bool]$Back = $false) {
     $work = Join-Path $env:LOCALAPPDATA 'hle\downloads'
     $zipFile = Join-Path $work 'hle-release.zip'
     $stage = Join-Path $work 'hle-release.part'
     $backup = Join-Path $repo '.update-backup'
+    $previous = Join-Path $repo '.previous'
     $placed = [Collections.Generic.List[string]]::new()   # new files written where there was none
     $kept = [Collections.Generic.List[string]]::new()     # old files moved into $backup (relative paths)
     $winExe = Join-Path $repo 'target\release\hle-launcher.exe'
@@ -2191,9 +2476,19 @@ function Invoke-ReleaseUpdate($Say, $SetState, $Progress) {
     $web = $null
     try {
         & $SetState 1 'Checking what is needed'
-        & $Say "Update of the ready-made copy in $repo from $releaseSource"
-        if (Test-OwnEngineRuns) { throw 'the game (hle.exe) is running. Close it first.' }
-        $mine = [IO.File]::ReadAllText($releaseFile) | ConvertFrom-Json
+        & $Say $(if ($Back) { "Back to the version before, in $repo" } else { "Update of the ready-made copy in $repo from $releaseSource" })
+        if (Test-OwnEngineRuns) { $Progress.why = 'game'; throw 'the game (hle.exe) is running. Close it first.' }
+        $mineText = [IO.File]::ReadAllText($releaseFile)
+        $mine = $mineText | ConvertFrom-Json
+        if ($Back) {
+            $Progress.steps = 4
+            & $SetState 2 'Checking the files kept'
+            $before = Read-Previous $previous
+            $Progress.why = 'gone'
+            if (-not $before -or $before.version -eq $mine.version) { throw 'the version before is not here whole any more.' }
+            & $Say "Now at version $($mine.version); going back to $($before.version)."
+            $stage = Join-Path $previous 'files'
+        } else {
         $new = (Read-ReleaseText $releaseManifest) | ConvertFrom-Json
         & $Say "Now at version $($mine.version); the newest is $($new.version)."
         if (-not $new.zip -or [string]$new.zip -match '[\\/]' -or -not $new.sha256 -or [long]$new.bytes -le 0) { throw "$releaseManifest names no zip to get." }
@@ -2228,12 +2523,15 @@ function Invoke-ReleaseUpdate($Say, $SetState, $Progress) {
         $Progress.unit = ''
         & $SetState 3 'Checking the download'
         $len = (Get-Item -LiteralPath $zipFile).Length
+        $Progress.why = 'checksum'
         if ($len -ne [long]$new.bytes) { throw "the zip came with $len bytes, not the $($new.bytes) the release lists" }
         $sha = (Get-FileHash -Algorithm SHA256 -LiteralPath $zipFile).Hash
         if ($sha -ne ([string]$new.sha256).ToUpperInvariant()) { throw 'the zip is not the one the release lists (its SHA-256 differs)' }
+        $Progress.why = ''
         & $Say 'The zip is the one the release lists (size and SHA-256).'
         Add-Type -AssemblyName System.IO.Compression.FileSystem
         [IO.Compression.ZipFile]::ExtractToDirectory($zipFile, $stage)
+        }
         $newInfo = [IO.File]::ReadAllText((Join-Path $stage 'release.json')) | ConvertFrom-Json
         $newFiles = @($newInfo.files | ForEach-Object { [string]$_ })
         if (-not ($newFiles -contains 'target\release\hle.exe') -or -not ($newFiles -contains 'target\release\hle-launcher.exe')) { throw 'the zip has no hle.exe or hle-launcher.exe' }
@@ -2241,8 +2539,9 @@ function Invoke-ReleaseUpdate($Say, $SetState, $Progress) {
             if ($r -match '(^|\\)\.\.(\\|$)' -or [IO.Path]::IsPathRooted($r)) { throw "the zip names a file outside the copy ($r)" }
             if (-not (Test-Path -LiteralPath (Join-Path $stage $r) -PathType Leaf)) { throw "the zip lacks $r, which its release.json lists" }
         }
+        $Progress.why = ''
 
-        & $SetState 4 'Putting the new files in place'
+        & $SetState $(if ($Back) { 3 } else { 4 }) 'Putting the files in place'
         if (Test-Path -LiteralPath $backup) { Remove-Item -LiteralPath $backup -Recurse -Force }
         New-Item -ItemType Directory -Force $backup | Out-Null
         if (Test-Path -LiteralPath $winExe) {
@@ -2272,21 +2571,46 @@ function Invoke-ReleaseUpdate($Say, $SetState, $Progress) {
             if ($i % 25 -eq 0) { & $SetState 0 '' }
         }
         Copy-Item -LiteralPath (Join-Path $stage 'target\release\hle-launcher.exe') -Destination $winExe -Force -ErrorAction Stop
+        # An antivirus takes a file it does not like away as soon as it is written.
+        foreach ($r in $newFiles) {
+            if (-not (Test-Path -LiteralPath (Join-Path $repo $r) -PathType Leaf)) { $Progress.why = 'virus'; throw "$r was taken away as soon as it was written (an antivirus?)" }
+        }
         Copy-Item -LiteralPath (Join-Path $stage 'release.json') -Destination $releaseFile -Force -ErrorAction Stop
+        # The version replaced, kept for the way back (the same version again leaves what is kept as it is).
+        if ($mine.version -and $mine.version -ne $newInfo.version) {
+            try {
+                if ($renamed) { Copy-Item -LiteralPath "$winExe.old" -Destination (Join-Path $backup 'target\release\hle-launcher.exe') -Force -ErrorAction Stop }
+                [IO.File]::WriteAllText((Join-Path $backup 'release.json'), $mineText, (New-Object Text.UTF8Encoding $false))
+                # Made whole beside the one kept until now, and only then in its place.
+                $fresh = "$previous.new"
+                if (Test-Path -LiteralPath $fresh) { Remove-Item -LiteralPath $fresh -Recurse -Force -ErrorAction Stop }
+                New-Item -ItemType Directory -Force $fresh | Out-Null
+                Move-Item -LiteralPath $backup -Destination (Join-Path $fresh 'files') -ErrorAction Stop
+                Write-Previous $fresh ([string]$mine.version) '' ''
+                if (Test-Path -LiteralPath $previous) { Remove-Item -LiteralPath $previous -Recurse -Force -ErrorAction Stop }
+                Move-Item -LiteralPath $fresh -Destination $previous -ErrorAction Stop
+            } catch {
+                & $Say "Version $($mine.version) could not be kept for the way back: $($_.Exception.Message -replace '\s+$', '')"
+                Remove-Item -LiteralPath "$previous.new" -Recurse -Force -ErrorAction SilentlyContinue
+            }
+        }
         Remove-Item -LiteralPath $backup -Recurse -Force -ErrorAction SilentlyContinue
-        & $SetState 5 'Done'
+        & $SetState $Progress.steps 'Done'
         & $Say ''
-        & $Say "Updated to version $($newInfo.version). The launcher restarts now."
+        & $Say "$(if ($Back) { 'Back at' } else { 'Updated to' }) version $($newInfo.version). The launcher restarts now."
         0
     } catch {
+        if (-not $Progress.why) { $Progress.why = Get-FailureKind $_ }
+        $said = $_.Exception.Message -replace '\s+$', ''
         & $undo
+        & $SetState 0 ''
         & $Say ''
-        & $Say "Update failed: $($_.Exception.Message -replace '\s+$', '')"
+        & $Say "$(if ($Back) { 'Going back' } else { 'Update' }) failed: $said"
         & $Say 'Nothing changed: the version you had is still the one that runs.'
         1
     } finally {
         if ($web) { $web.Dispose() }
-        foreach ($x in @($zipFile, $stage)) { Remove-Item -LiteralPath $x -Recurse -Force -ErrorAction SilentlyContinue }
+        foreach ($x in @($zipFile, (Join-Path $work 'hle-release.part'))) { Remove-Item -LiteralPath $x -Recurse -Force -ErrorAction SilentlyContinue }
     }
 }
 # How many crates each build had last time (its progress bar's length).
@@ -2447,6 +2771,38 @@ function Get-UpdateFacts([string]$Built) {
     $f
 }
 
+# Whether the shaders made so far serve the commit $To too: $true when nothing between the two touches how
+# they are made; $false when one of the files their cache is named by changed (sources(), hle-shader); $null
+# when something near them did, or git does not tell.
+function Test-ShadersKept([string]$From, [string]$To) {
+    $changed = @(Invoke-Git diff --name-only $From $To '--' crates | Where-Object { $_ })
+    if ($LASTEXITCODE -ne 0) { return $null }
+    $lib = @(Invoke-Git show "${To}:crates/hle-shader/src/lib.rs") -join "`n"
+    $m = [regex]::Match($lib, '(?s)pub fn sources\(\).*?\n\}')
+    if ($LASTEXITCODE -ne 0 -or -not $m.Success) { return $null }
+    $own = @([regex]::Matches($m.Value, 'include_str!\("([^"]+)"\)') | ForEach-Object { 'crates/hle-shader/src/' + $_.Groups[1].Value })
+    if (@($changed | Where-Object { $own -contains $_ }).Count) { return $false }
+    if (@($changed | Where-Object { $_ -match '^crates/hle-(shader|pipeline)/|^crates/hle-gpu/.*(shader|pipeline|signature|root)' -and $_ -notmatch '/tests/' }).Count) { return $null }
+    $true
+}
+
+# The exes a Git copy had before an update (its commit $Head), kept in target\previous for the way back from $To.
+function Save-PreviousExes($Say, [string]$Engine, [string]$Window, [string]$Head, [string]$To) {
+    $dir = Join-Path $repo 'target\previous'
+    try {
+        if (Test-Path -LiteralPath "$dir.new") { Remove-Item -LiteralPath "$dir.new" -Recurse -Force -ErrorAction Stop }
+        New-Item -ItemType Directory -Force (Join-Path "$dir.new" 'files') -ErrorAction Stop | Out-Null
+        Copy-Item -LiteralPath $Engine -Destination (Join-Path "$dir.new" 'files\hle.exe') -ErrorAction Stop
+        Copy-Item -LiteralPath $Window -Destination (Join-Path "$dir.new" 'files\hle-launcher.exe') -ErrorAction Stop
+        Write-Previous "$dir.new" (Get-ShortSha $Head) $Head $To
+        if (Test-Path -LiteralPath $dir) { Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction Stop }
+        Move-Item -LiteralPath "$dir.new" -Destination $dir -ErrorAction Stop
+    } catch {
+        & $Say "The version before could not be kept for the way back: $($_.Exception.Message -replace '\s+$', '')"
+        Remove-Item -LiteralPath "$dir.new" -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+
 # -Update: the whole update, said step by step; 0 when built, else 1 with everything put back.
 function Invoke-Update {
     $ErrorActionPreference = 'Continue'
@@ -2457,17 +2813,17 @@ function Invoke-Update {
         $writer.AutoFlush = $true
     }
     $say = { param([string]$Text) Write-Host $Text; if ($writer) { $writer.WriteLine($Text) } }
-    $progress = @{ step = 0; steps = 5; title = ''; done = 0; total = 0; line = ''; unit = '' }
+    $progress = @{ step = 0; steps = 5; title = ''; done = 0; total = 0; line = ''; unit = ''; why = '' }
     $setState = {
         param([int]$Step, [string]$Title)
         if ($Step -gt 0) { $progress.step = $Step; $progress.title = $Title; $progress.done = 0; $progress.total = 0 }
         if ($State) {
-            $j = [ordered]@{ step = $progress.step; steps = $progress.steps; title = $progress.title; done = $progress.done; total = $progress.total; line = $progress.line; unit = $progress.unit } | ConvertTo-Json -Compress
+            $j = [ordered]@{ step = $progress.step; steps = $progress.steps; title = $progress.title; done = $progress.done; total = $progress.total; line = $progress.line; unit = $progress.unit; why = $progress.why } | ConvertTo-Json -Compress
             try { [IO.File]::WriteAllText("$State.new", $j, (New-Object Text.UTF8Encoding $false)); Move-Item -LiteralPath "$State.new" -Destination $State -Force } catch { }
         }
     }
     if (Test-Path -LiteralPath $releaseFile -PathType Leaf) {
-        $code = @(Invoke-ReleaseUpdate $say $setState $progress)[-1]
+        $code = @(Invoke-ReleaseUpdate $say $setState $progress $Rollback.IsPresent)[-1]
         if ($writer) { $writer.Close() }
         return $code
     }
@@ -2481,9 +2837,11 @@ function Invoke-Update {
     $lockTaken = $false
     $shared = ''
     $fail = {
-        param([string]$Why)
+        param([string]$Why, [string]$Kind)
+        $progress.why = $Kind
+        & $setState 0 ''
         & $say ''
-        & $say "Update failed: $Why"
+        & $say "$(if ($Rollback) { 'Going back' } else { 'Update' }) failed: $Why"
         # Everything put back as it was.
         if ($savedHle -and (Test-Path -LiteralPath "$hleExe.bak")) { Copy-Item -LiteralPath "$hleExe.bak" -Destination $hleExe -Force -ErrorAction SilentlyContinue; Remove-Item -LiteralPath "$hleExe.bak" -Force -ErrorAction SilentlyContinue }
         if ($savedWin -and (Test-Path -LiteralPath "$winExe.old")) {
@@ -2501,8 +2859,8 @@ function Invoke-Update {
     }
 
     & $setState 1 'Checking what is needed'
-    & $say $(if ($EngineOnly) { "Building the engine (hle.exe) from the files in $repo" } else { "Update from $updateSource ($updateBranch) into $repo" })
-    if (Test-OwnEngineRuns) { return (& $fail 'the game (hle.exe) is running. Close it first.') }
+    & $say $(if ($Rollback) { "Back to the version before, in $repo" } elseif ($EngineOnly) { "Building the engine (hle.exe) from the files in $repo" } else { "Update from $updateSource ($updateBranch) into $repo" })
+    if (Test-OwnEngineRuns) { return (& $fail 'the game (hle.exe) is running. Close it first.' 'game') }
     # One build at a time on this PC: a .lock-build folder beside the copy while one builds (taken here
     # too, and given back however the build ends).
     $shared = Join-Path (Split-Path $repo -Parent) '.lock-build'
@@ -2517,13 +2875,52 @@ function Invoke-Update {
         $lockTaken = $true
         $script:lockToGiveBack = $shared
         [IO.File]::WriteAllText($owner, "hle-launcher pid=$PID build of $repo, $((Get-Date).ToString('yyyy-MM-dd HH:mm:ss'))")
-    } catch { return (& $fail "another build is running on this PC ($shared): try again when it ends.") }
+    } catch { return (& $fail "another build is running on this PC ($shared): try again when it ends." 'lock') }
+    if ($Rollback) {
+        $progress.steps = 3
+        & $setState 2 'Checking the files kept'
+        $dir = Join-Path $repo 'target\previous'
+        $before = Read-Previous $dir
+        if (-not $before -or [string]$before.head -notmatch '^[0-9a-f]{40}$') { return (& $fail 'the version before is not here whole any more.' 'gone') }
+        if (-not (Find-Tool 'git')) { return (& $fail 'Git for Windows is not found.' 'needs') }
+        $at = (@(Invoke-Git rev-parse HEAD) -join '').Trim()
+        if ($at -ne [string]$before.to) { return (& $fail "the files are at $(Get-ShortSha $at), not at the version that update left." 'moved') }
+        if (@(Invoke-Git status --porcelain --untracked-files=no | Where-Object { $_ }).Count) {
+            foreach ($l in @(Invoke-Git status --short --untracked-files=no)) { & $say "  $l" }
+            return (& $fail 'files in this folder were changed by hand (above): put them back, then try again.' 'changed')
+        }
+        $null = Invoke-Git cat-file -e "$($before.head)^{commit}"
+        if ($LASTEXITCODE -ne 0) { return (& $fail 'Git has not the version before any more.' 'gone') }
+        & $say "Now at $(Get-ShortSha $at); going back to $(Get-ShortSha $before.head)."
+        & $setState 3 'Putting the files in place'
+        try {
+            if (Test-Path -LiteralPath $hleExe) { Copy-Item -LiteralPath $hleExe -Destination "$hleExe.bak" -Force -ErrorAction Stop; $savedHle = $true }
+            if (Test-Path -LiteralPath $winExe) {
+                if (Test-Path -LiteralPath "$winExe.old") { Remove-Item -LiteralPath "$winExe.old" -Force -ErrorAction SilentlyContinue }
+                Move-Item -LiteralPath $winExe -Destination "$winExe.old" -Force -ErrorAction Stop
+                $savedWin = $true
+            }
+            foreach ($l in @(Invoke-Git reset --keep ([string]$before.head))) { & $say "  $l" }
+            if ($LASTEXITCODE -ne 0) { return (& $fail 'Git could not put the files back.' '') }
+            $oldHead = $at
+            $moved = $true
+            Copy-Item -LiteralPath (Join-Path $dir 'files\hle.exe') -Destination $hleExe -Force -ErrorAction Stop
+            Copy-Item -LiteralPath (Join-Path $dir 'files\hle-launcher.exe') -Destination $winExe -Force -ErrorAction Stop
+        } catch { return (& $fail "$($_.Exception.Message -replace '\s+$', '')" (Get-FailureKind $_)) }
+        if ($savedHle -and $savedWin) { Save-PreviousExes $say "$hleExe.bak" "$winExe.old" $at ([string]$before.head) }
+        if ($savedHle) { Remove-Item -LiteralPath "$hleExe.bak" -Force -ErrorAction SilentlyContinue }
+        if ($lockTaken) { Remove-Item -LiteralPath $shared -Recurse -Force -ErrorAction SilentlyContinue }
+        & $say ''
+        & $say "Back at $(Get-ShortSha $before.head). The launcher restarts now."
+        if ($writer) { $writer.Close() }
+        return 0
+    }
     $missing = @(Get-UpdateNeeds | Where-Object { -not $_.ok -and (-not $EngineOnly -or $_.name -notmatch '^(Git|This folder is a Git copy)') })
     foreach ($m in $missing) { & $say "Missing: $($m.name). $($m.fix)" }
-    if ($missing.Count) { return (& $fail 'something this PC needs to build is missing (above).') }
+    if ($missing.Count) { return (& $fail 'something this PC needs to build is missing (above).' 'needs') }
     if (-not $EngineOnly -and @(Invoke-Git status --porcelain --untracked-files=no | Where-Object { $_ }).Count) {
         foreach ($l in @(Invoke-Git status --short --untracked-files=no)) { & $say "  $l" }
-        return (& $fail 'files in this folder were changed by hand (above): put them back or commit them, then try again.')
+        return (& $fail 'files in this folder were changed by hand (above): put them back or commit them, then try again.' 'changed')
     }
     $pin = Get-PinnedToolchain
     if ($pin) {
@@ -2531,7 +2928,7 @@ function Invoke-Update {
         if (-not @($list | Where-Object { $_ -like "$pin*" }).Count) {
             & $say "Installing Rust $pin (rust-toolchain.toml)..."
             & rustup toolchain install $pin --profile minimal 2>&1 | ForEach-Object { & $say "  $(ConvertTo-ToolLine $_)" }
-            if ($LASTEXITCODE -ne 0) { return (& $fail "Rust $pin could not be installed.") }
+            if ($LASTEXITCODE -ne 0) { return (& $fail "Rust $pin could not be installed." 'network') }
         }
     }
 
@@ -2541,11 +2938,11 @@ function Invoke-Update {
     $oldHead = (@(Invoke-Git rev-parse HEAD) -join '').Trim()
     & $say "Now at $(Get-ShortSha $oldHead). Downloading..."
     Invoke-Git fetch --no-tags --progress $updateSource $updateBranch | ForEach-Object { & $say "  $_" }
-    if ($LASTEXITCODE -ne 0) { return (& $fail "the download from $updateSource did not work.") }
+    if ($LASTEXITCODE -ne 0) { return (& $fail "the download from $updateSource did not work." 'network') }
     $newHead = (@(Invoke-Git rev-parse FETCH_HEAD) -join '').Trim()
     if ($newHead -ne $oldHead) {
         Invoke-Git merge --ff-only FETCH_HEAD | ForEach-Object { & $say "  $_" }
-        if ($LASTEXITCODE -ne 0) { return (& $fail 'this copy has commits of its own, so it cannot move forward by itself.') }
+        if ($LASTEXITCODE -ne 0) { return (& $fail 'this copy has commits of its own, so it cannot move forward by itself.' 'own') }
         $moved = $true
         & $say "Files moved to $(Get-ShortSha $newHead)."
     } else { & $say 'The files are already the newest; building them.' }
@@ -2557,7 +2954,7 @@ function Invoke-Update {
     if (-not $EngineOnly -and (Test-Path -LiteralPath $winExe)) {
         if (Test-Path -LiteralPath "$winExe.old") { Remove-Item -LiteralPath "$winExe.old" -Force -ErrorAction SilentlyContinue }
         try { Move-Item -LiteralPath $winExe -Destination "$winExe.old" -Force -ErrorAction Stop; $savedWin = $true }
-        catch { return (& $fail "the launcher's exe could not be set aside ($($_.Exception.Message)).") }
+        catch { return (& $fail "the launcher's exe could not be set aside ($($_.Exception.Message))." (Get-FailureKind $_)) }
     }
     $units = Read-KeyFile $unitsFile
     $parts = @(@{ Step = 3; Title = 'Building the engine (hle.exe)'; Dir = $repo; Key = 'Engine' },
@@ -2592,13 +2989,15 @@ function Invoke-Update {
                 }
             }
         } finally { Pop-Location }
-        if ($LASTEXITCODE -ne 0) { return (& $fail "$($part.Title.ToLower()) did not work (its errors are above).") }
+        if ($LASTEXITCODE -ne 0) { return (& $fail "$($part.Title.ToLower()) did not work (its errors are above)." 'build') }
         $units[$part.Key] = [string]$count
     }
     try {
         New-Item -ItemType Directory -Force $kept | Out-Null
         [IO.File]::WriteAllLines($unitsFile, [string[]]@($units.Keys | Sort-Object | ForEach-Object { "$_=$($units[$_])" }), (New-Object Text.UTF8Encoding $false))
     } catch { }
+    # The version replaced, kept for the way back (a build of the same files leaves what is kept as it is).
+    if ($moved -and $savedHle -and $savedWin) { Save-PreviousExes $say "$hleExe.bak" "$winExe.old" $oldHead $newHead }
     & $setState $progress.steps 'Done'
     if ($lockTaken) { Remove-Item -LiteralPath $shared -Recurse -Force -ErrorAction SilentlyContinue }
     if ($savedHle) { Remove-Item -LiteralPath "$hleExe.bak" -Force -ErrorAction SilentlyContinue }
@@ -2616,7 +3015,10 @@ function Write-Json($Value) {
 
 # Updates first: they need none of the choices.
 if ($UpdateCheck) {
-    Write-Json (Get-UpdateFacts $Built)
+    $f = Get-UpdateFacts $Built
+    if ($f.latest) { $f.note = Read-Note }
+    if (-not $f.mode -and $f.state -eq 'available') { $f.keepsShaders = Test-ShadersKept $f.head FETCH_HEAD }
+    Write-Json $f
     exit 0
 }
 if ($Update) {
@@ -2677,6 +3079,7 @@ if ($Facts) {
     $shown = [ordered]@{}
     foreach ($k in $tuning.Keys) { $shown[$k] = Get-TuneShown $k $preset }
     $pc = Get-PcInfo
+    $forced = Get-ForcedChoices $s
     $json = [ordered]@{
         pc = [ordered]@{ cards = @($pc.Cards); cpu = $pc.Cpu; threads = $pc.Threads; ramGB = $pc.RamGB; screen = $pc.Screen; preset = $pc.Preset }
         exe = [ordered]@{ path = $exe.Path; from = $exe.From; level = $exeCheck.Level; text = $exeCheck.Text }
@@ -2687,6 +3090,8 @@ if ($Facts) {
         autoWindow = (Get-AutoWindow)
         autoBuild = (Resolve-Build @{ Build = 'auto' })
         warnings = @(Get-Warnings $s); play = (Format-PlayArgs (Get-PlayArgs $s $false)); output = $options.Output
+        # The choices another setting decides in place of, and what those that need something come to.
+        forced = $forced; effective = (Get-EffectiveChoices $s $forced)
         tuneShown = $shown; logs = $logs; settings = $Settings; ffxHome = $ffxHome; ffxMB = $ffxMB
         # Get AMD's DLLs has already put them where it puts them (each of AMD's sizes: the quick look;
         # Get AMD's DLLs checks their bytes and signature again before it downloads anything).
@@ -2703,6 +3108,7 @@ if ($Facts) {
 }
 if ($ListSettings) {
     $a = Get-PlayArgs $s $false
+    Add-RunOnly $a $s
     $a.List = $true
     # The settings file the start would hand over (as Invoke-Start does), so that its paths are listed.
     $configPath = Get-ConfigPath $s
@@ -2779,7 +3185,7 @@ if ($Caches) {
     exit 0
 }
 if ($EmptyCaches) {
-    $done = Clear-Caches $s
+    $done = Clear-Caches $s $Part
     Write-Json ([ordered]@{ done = $done; caches = (Get-CacheFacts $s) })
     exit 0
 }

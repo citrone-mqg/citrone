@@ -1,91 +1,92 @@
-//! The small performance panel: one line in the style of the others, the frame rate (and with frame
-//! generation the rate shown), then unless hidden the frame time and the 1 % low.
+//! The counter's first two stages: the frame rate alone, and one line (with the frame time, the 1 %
+//! low, the card and its memory); under the line, the warning that lasts, if any.
+
+use hle_core::i18n::text;
+use hle_core::palette;
 
 use super::super::panels::{self, Part};
-use super::canvas::{Align, Canvas};
-use super::paint::{O_CYAN, O_LABEL, O_WHITE, Snapshot};
+use super::super::perf::Size;
+use super::canvas::{self, Canvas, Ink};
+use super::paint::{Field, LEFT, PAD, Snapshot, card, gb, mark, rate, scale, shown, time};
 
-/// The reference's height: layouts are drawn for a screen of this many pixels and scaled to the
-/// screen's own.
-const REF_H: f32 = 941.0;
+/// The letters' size, alone and in the line, and the height of each.
+const ALONE: (f32, f32) = (18.0, 34.0);
+const IN_LINE: (f32, f32) = (14.0, 30.0);
+/// A warning's letters and the height it adds.
+const WARNING: (f32, f32) = (11.5, 20.0);
 
-/// Reference units to pixels for a screen `height` high.
-pub(super) fn scale(height: u32) -> f32 {
-    (height as f32 / REF_H).max(0.5)
+enum Piece {
+    Figure(Field),
+    Word(String, Ink),
 }
 
-/// The small panel: one line in the medium panel's style, the frame rate (and with frame
-/// generation the rate shown), then unless hidden the frame time and the 1 % low.
-pub(super) fn paint(s: &Snapshot, height: u32) -> Canvas {
-    let k = scale(height) * panels::scale();
-    let mut parts: Vec<(String, i32, [u8; 3])> = vec![
-        (format!("{:.0}", s.fps), 600, O_WHITE),
-        ("FPS".into(), 400, O_LABEL),
-    ];
-    if s.generation.0 > 1 {
-        parts.push(("FG".into(), 400, O_LABEL));
-        parts.push((format!("{:.0}", s.screen_fps), 600, O_CYAN));
+/// The pieces of the line, each after a gap: a wide one between two things, a narrow one between a
+/// figure and its word.
+fn pieces(s: &Snapshot, size: Size) -> Vec<(f32, Piece)> {
+    const APART: f32 = 15.0;
+    const NEAR: f32 = 5.0;
+    let letters = if size == Size::Fps { ALONE.0 } else { IN_LINE.0 };
+    let figure = |text: String, room, colour| Piece::Figure(Field { text, room, ink: Ink::figure(letters, colour) });
+    let word = |text: &str| Piece::Word(text.to_owned(), Ink::word(letters * 0.86, palette::MUTE));
+    let mut p = vec![(0.0, figure(rate(s.fps), "000", s.speed.colour())), (NEAR, word("fps"))];
+    if size == Size::Fps {
+        return p;
+    }
+    if let Some(fps) = s.shown {
+        p.push((APART, word(text("perf.shown"))));
+        p.push((NEAR, figure(shown(fps), if fps.1 { "~000" } else { "000" }, palette::SOFT)));
     }
     if panels::shows(Part::SmallDetail) {
-        parts.push((format!("{:.1}", s.frame_ms), 600, O_WHITE));
-        parts.push(("ms".into(), 400, O_LABEL));
-        if s.counted {
-            parts.push(("1%".into(), 400, O_LABEL));
-            parts.push((format!("{:.0}", s.low1_fps), 600, O_WHITE));
-        }
+        let ms = s.fps.map_or_else(|| "--".to_owned(), |fps| time(1000.0 / fps.max(0.001)));
+        p.push((APART, figure(ms, "00.0", palette::TEXT)));
+        p.push((NEAR, word("ms")));
+        p.push((APART, word("1%")));
+        p.push((NEAR, figure(rate(s.lows.map(|l| 1000.0 / l[0].max(0.001))), "000", palette::TEXT)));
     }
-    let size = 18.0;
-    let pad = 14.0;
-    let gaps: Vec<f32> = parts
+    if let Some(busy) = s.card {
+        p.push((APART, word("GPU")));
+        p.push((NEAR, figure(format!("{busy:.0}%"), "100%", palette::TEXT)));
+    }
+    if let Some(m) = s.memory {
+        p.push((APART, word("VRAM")));
+        p.push((NEAR, figure(format!("{:.1}", gb(m.used)), "00.0", m.level.colour())));
+        p.push((NEAR, word(&format!("/ {:.0} GB", gb(m.budget)))));
+    }
+    p
+}
+
+pub(super) fn paint(s: &Snapshot, size: Size) -> Canvas {
+    let k = scale(s.height);
+    let pieces = pieces(s, size);
+    let high = if size == Size::Fps { ALONE.1 } else { IN_LINE.1 };
+    let across: f32 = pieces
         .iter()
-        .enumerate()
-        .map(|(i, p)| {
-            if i == 0 {
-                0.0
-            } else if p.1 == 600
-                && parts[i - 1].1 == 400
-                && parts[i - 1].0 != "FG"
-                && parts[i - 1].0 != "1%"
-            {
-                14.0
-            } else {
-                6.0
+        .map(|(gap, p)| {
+            gap + match p {
+                Piece::Figure(f) => f.width(k),
+                Piece::Word(t, ink) => canvas::width(k, *ink, t),
             }
         })
-        .collect();
-    // Drawn on a wide picture first, then cut to what it took: the same room at both ends.
-    let h = ((16.0 + 18.0) * k).ceil() as u32;
-    let mut c = Canvas::new((1400.0 * k).ceil() as u32, h);
-    c.k = k;
-    let mut x = pad;
-    for (i, (t, weight, colour)) in parts.iter().enumerate() {
-        x += gaps[i];
-        // (Each text's middle on the box's: the figures are drawn larger than the size asked,
-        // `canvas::FIGURES`, and Bahnschrift sits a little lower in its cell.)
-        let (drawn, lift) = if *weight >= 600 {
-            (size * super::canvas::FIGURES, 1.5)
-        } else {
-            (size, 0.0)
+        .sum();
+    // (One at a time, the first: the full panel has them all.)
+    let warning = s.warnings.first().filter(|_| size == Size::Line);
+    let words = Ink::word(WARNING.0, palette::WARN);
+    let under = warning.map_or(0.0, |w| 11.0 + canvas::width(k, words, w.text()));
+    let tall = high + if warning.is_some() { WARNING.1 } else { 0.0 };
+    let mid = high / 2.0;
+    let mut c = card(LEFT + across.max(under) + PAD, tall, k, mid, high * 0.5);
+    let mut x = LEFT;
+    for (gap, piece) in &pieces {
+        x += gap;
+        x += match piece {
+            Piece::Figure(f) => f.draw(&mut c, x, mid),
+            Piece::Word(t, ink) => c.text(x, mid, *ink, t),
         };
-        let mid = (8.0 + 9.0) - lift;
-        x += c.text(
-            x * k,
-            (mid - drawn * 0.62) * k,
-            size * k,
-            *weight,
-            *colour,
-            1.0,
-            Align::Left,
-            t,
-        ) / k;
     }
-    let w = (((x + pad) * k).ceil() as u32).min(c.w);
-    let mut out = Canvas::new(w, h);
-    out.k = k;
-    for row in 0..h {
-        let from = (row * c.w * 4) as usize;
-        let to = (row * w * 4) as usize;
-        out.px[to..to + (w * 4) as usize].copy_from_slice(&c.px[from..from + (w * 4) as usize]);
+    if let Some(w) = warning {
+        let mid = high + WARNING.1 / 2.0 - 4.0;
+        mark(&mut c, LEFT, mid, 6.0, palette::WARN);
+        c.text(LEFT + 11.0, mid, words, w.text());
     }
-    out
+    c
 }

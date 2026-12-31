@@ -12,6 +12,7 @@ use hle_gpu::overlay::{self, Band, Panel, Row, Span, Tone};
 
 use crate::modules::gameinput::mouse;
 
+use super::look::compact::{finding, pointed};
 use super::{Pick, QUEUED, State, file, save, share, state};
 
 /// The menu's actions, as bits of what is held.
@@ -42,6 +43,34 @@ const DIRECTIONS: u32 = UP | DOWN | LEFT | RIGHT;
 /// A direction held repeats after this, then this often.
 const REPEAT_AFTER: Duration = Duration::from_millis(350);
 const REPEAT_EVERY: Duration = Duration::from_millis(90);
+
+/// How soon a direction held for `held` repeats again: sooner and sooner, where the row lets it
+/// (`quickens`).
+fn repeat_every(held: Duration, quickens: bool) -> Duration {
+    match held.as_millis() {
+        1200.. if !quickens => REPEAT_EVERY,
+        2500.. => Duration::from_millis(40),
+        1200.. => Duration::from_millis(60),
+        _ => REPEAT_EVERY,
+    }
+}
+
+/// The key, and the pad's button (its View), that take the menu out of the way while held, to look
+/// at the game.
+const SEE_KEY: u8 = 0x56;
+const SEE_BUTTON: u32 = 0x2;
+
+/// What of [`SEE_KEY`] and [`SEE_BUTTON`] is held: the button alone, as with another it is the way
+/// to open and close the menu.
+fn see_held(pad_buttons: u32, raw_vks: &[u8]) -> bool {
+    raw_vks.contains(&SEE_KEY) || pad_buttons == SEE_BUTTON
+}
+
+/// Whether one of the two was pressed since the poll `before` (its pad buttons, and whether the key
+/// was down): a button still held from the chord that opened the menu is not a press.
+fn see_pressed(before: (u32, bool), pad_buttons: u32, raw_vks: &[u8]) -> bool {
+    (raw_vks.contains(&SEE_KEY) && !before.1) || (pad_buttons == SEE_BUTTON && before.0 & SEE_BUTTON == 0)
+}
 /// Upper bound on post-close / post-rebind input swallowing: long enough for
 /// a slow controller close chord (e.g. holding View+Menu for ~1 s so View does
 /// not leak into the title and open the map), yet short enough that a genuinely
@@ -167,12 +196,22 @@ pub(super) struct Menu {
     last_pad_buttons: u32,
     /// Raw keyboard virtual keys from the current poll (for targeted close swallow).
     last_vks: Vec<u8>,
-    /// The direction repeating and when it repeats next.
-    repeat: Option<(u32, Instant)>,
+    /// The direction repeating, when it repeats next and since when it is held.
+    repeat: Option<(u32, Instant, Instant)>,
+    /// The menu is out of the way ([`see_held`]).
+    seeing: bool,
     /// Closed, and the title ignores everything held at close until released (bounded by `SWALLOW_MAX`).
     swallow: Option<Swallow>,
     /// A line for the next panel (a confirmation or refused change).
     pub(super) note: Option<String>,
+    /// The short notes, one at a time.
+    pub(super) notes: super::notes::Notes,
+    /// A change on trial until the player keeps it.
+    pub(super) confirm: super::confirm::Confirm,
+    /// The values as the menu opened, and whether the game shows them.
+    pub(super) before: super::before::Before,
+    /// The search for the option that spoils the picture.
+    pub(super) culprit: super::culprit::Culprit,
     /// The menu's own file (style, console, see-through and the start
     /// options), as key and value; `None` until read.
     values: Option<std::collections::BTreeMap<String, String>>,
@@ -193,15 +232,21 @@ pub(super) fn value(s: &State, key: &str) -> Option<String> {
     }
 }
 
-/// A value of the menu's own file set (`None`: taken out) and the file written.
-pub(super) fn set_value(s: &mut State, key: &str, to: Option<&str>) {
+/// A value of the menu's own file set in this run alone (`None`: taken out): one on trial
+/// (`super::confirm`).
+pub(super) fn try_value(s: &mut State, key: &str, to: Option<&str>) {
     let mut v = values(s);
     match to {
         Some(to) => v.insert(key.to_owned(), to.to_owned()),
         None => v.remove(key),
     };
-    let text: String = v.iter().map(|(k, x)| format!("{k} = {x}\n")).collect();
     s.menu.values = Some(v);
+}
+
+/// A value of the menu's own file set (`None`: taken out) and the file written.
+pub(super) fn set_value(s: &mut State, key: &str, to: Option<&str>) {
+    try_value(s, key, to);
+    let text: String = values(s).iter().map(|(k, x)| format!("{k} = {x}\n")).collect();
     if let Err(e) = save(&super::menu_path(&s.path), &text) {
         println!("settings       menu: menu file not written ({e})");
     }
@@ -392,6 +437,7 @@ pub fn input_with_state(held: u32, pad_buttons: u32, raw_vks: &[u8]) -> bool {
         return false;
     };
     let now = Instant::now();
+    let before = (s.menu.last_pad_buttons, s.menu.last_vks.contains(&SEE_KEY));
     s.menu.last_pad_buttons = pad_buttons;
     s.menu.last_vks.clear();
     s.menu.last_vks.extend_from_slice(raw_vks);
@@ -508,6 +554,9 @@ pub fn input_with_state(held: u32, pad_buttons: u32, raw_vks: &[u8]) -> bool {
         }
     }
 
+    // While the search by name is open the letters write, and are no actions nor keys to hold.
+    let held = if s.menu.open { finding::actions(s, held, pad_buttons, raw_vks) } else { held };
+    let keys: &[u8] = if finding::writing(s) { &[] } else { raw_vks };
     let pressed = held & !s.menu.held;
     s.menu.held = held;
     if pressed & FIRST_PERSON != 0
@@ -516,7 +565,10 @@ pub fn input_with_state(held: u32, pad_buttons: u32, raw_vks: &[u8]) -> bool {
         // Its choices are off, on.
         change(s, o, Some(usize::from(!crate::firstperson::on())));
         if s.menu.open {
-            show(s);
+            super::look::compact::notice(s, &[]);
+            if !s.menu.seeing {
+                show(s);
+            }
         }
     }
     if pressed & TOGGLE != 0 {
@@ -528,6 +580,7 @@ pub fn input_with_state(held: u32, pad_buttons: u32, raw_vks: &[u8]) -> bool {
             #[cfg(windows)]
             mouse::on_settings_opened();
             s.menu.swallow = None;
+            super::look::compact::opened(s);
             show(s);
         }
         return true;
@@ -545,16 +598,45 @@ pub fn input_with_state(held: u32, pad_buttons: u32, raw_vks: &[u8]) -> bool {
         }
         return block;
     }
+    // What the mouse did since the last poll: nothing while another key is held to see the game.
+    let away = s.menu.seeing || super::before::words(s).is_some();
+    let mut touched = pointed::poll(s, away);
+    if !s.menu.open {
+        return true;
+    }
+    // Out of the way while the key is held; nothing else is taken until it is let go.
+    if s.menu.seeing || (see_pressed(before, pad_buttons, keys) && super::look::compact::on()) {
+        if see_held(pad_buttons, keys) {
+            if !std::mem::replace(&mut s.menu.seeing, true) {
+                overlay::hide();
+            }
+            s.menu.repeat = None;
+        } else {
+            s.menu.seeing = false;
+            show(s);
+        }
+        return true;
+    }
+    // The values of before while their key is held; nothing else is taken then either.
+    if let Some(changed) = super::before::poll(s, pad_buttons, keys) {
+        s.menu.repeat = None;
+        if changed || touched {
+            show(s);
+        }
+        return true;
+    }
+    touched |= finding::typed(s, raw_vks);
     let mut act = pressed;
     match s.menu.repeat {
         _ if pressed & DIRECTIONS != 0 => {
             let d = pressed & DIRECTIONS;
-            s.menu.repeat = Some((d & d.wrapping_neg(), now + REPEAT_AFTER));
+            s.menu.repeat = Some((d & d.wrapping_neg(), now + REPEAT_AFTER, now));
         }
-        Some((d, _)) if held & d == 0 => s.menu.repeat = None,
-        Some((d, at)) if now >= at => {
+        Some((d, ..)) if held & d == 0 => s.menu.repeat = None,
+        Some((d, at, since)) if now >= at => {
             act |= d;
-            s.menu.repeat = Some((d, now + REPEAT_EVERY));
+            let every = repeat_every(now.duration_since(since), super::look::compact::quickens(s, d));
+            s.menu.repeat = Some((d, now + every, since));
         }
         _ => {}
     }
@@ -563,14 +645,21 @@ pub fn input_with_state(held: u32, pad_buttons: u32, raw_vks: &[u8]) -> bool {
         if s.menu.open {
             show(s);
         }
+    } else if super::look::compact::tick(s, now) || touched {
+        show(s);
     }
     true
 }
 
 pub(super) fn close(s: &mut State) {
+    // What only runs, and was not kept, goes with it.
+    super::before::let_go(s);
+    super::confirm::closed(s);
+    super::culprit::closed(s);
+    s.menu.notes.closed();
     s.menu.open = false;
     s.menu.look.choosing = None;
-    s.menu.look.level = 0;
+    s.menu.seeing = false;
     super::set_menu_open(false);
     s.menu.edit = None;
     s.menu.rebind = None;
@@ -951,13 +1040,17 @@ pub(super) fn change(s: &mut State, o: usize, to: Pick) {
     if opt.wanted == to {
         return;
     }
-    let (was, def) = (opt.text(opt.wanted), opt.def);
+    let (before, was, def) = (opt.wanted, opt.text(opt.wanted), opt.def);
     opt.wanted = to;
     let text = to.map_or("default", |i| def.choices[i].text);
-    s.file.set(def.key, text, def.page);
-    let saved = match save(&s.path, &s.file.text()) {
-        Ok(()) => format!("written to {}", s.path.display()),
-        Err(e) => format!("not written to {} ({e})", s.path.display()),
+    let saved = if super::confirm::holds(s, o, before) {
+        "written when the player keeps it".to_owned()
+    } else {
+        s.file.set(def.key, text, def.page);
+        match save(&s.path, &s.file.text()) {
+            Ok(()) => format!("written to {}", s.path.display()),
+            Err(e) => format!("not written to {} ({e})", s.path.display()),
+        }
     };
     let opt = &mut s.opts[o];
     let when = match opt.when(s.live) {
@@ -1685,6 +1778,34 @@ mod dialog_cap_tests {
             assert!(!s.menu.open, "a held key opened the menu: {action:#x}");
             assert!(s.menu.dialog_release.is_none());
         }
+    }
+}
+
+#[cfg(test)]
+mod held_tests {
+    use super::*;
+
+    #[test]
+    fn a_direction_held_goes_faster_and_faster() {
+        let every = |ms, quickens| repeat_every(Duration::from_millis(ms), quickens).as_millis();
+        assert_eq!([350, 1199, 1200, 2499, 2500, 60_000].map(|ms| every(ms, true)), [90, 90, 60, 60, 40, 40]);
+        // Not over a row whose every step makes the picture again.
+        assert_eq!([350, 1200, 60_000].map(|ms| every(ms, false)), [90; 3]);
+    }
+
+    #[test]
+    fn the_game_is_seen_while_the_key_is_held_alone() {
+        const MENU: u32 = 0x1;
+        assert!(see_held(0, &[SEE_KEY]));
+        assert!(see_held(SEE_BUTTON, &[]));
+        // With Menu it is the chord that opens and closes.
+        assert!(!see_held(SEE_BUTTON | MENU, &[]));
+        assert!(!see_held(0, &[0x20]));
+        assert!(see_pressed((0, false), SEE_BUTTON, &[]));
+        assert!(see_pressed((0, false), 0, &[SEE_KEY]));
+        assert!(!see_pressed((0, true), 0, &[SEE_KEY]));
+        // View still down as Menu of the chord that opened the menu is let go.
+        assert!(!see_pressed((SEE_BUTTON | MENU, false), SEE_BUTTON, &[]));
     }
 }
 

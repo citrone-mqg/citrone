@@ -35,6 +35,7 @@ mod ps5_trigger;
 mod script;
 mod sdl;
 mod stats;
+pub(crate) mod sticks;
 #[cfg(any(windows, test))]
 mod touchpad;
 
@@ -480,6 +481,13 @@ fn with_keys(pad: PadState, keys: &PadState) -> PadState {
         right_x: or(pad.right_x, keys.right_x),
         right_y: or(pad.right_y, keys.right_y),
     }
+}
+
+/// What the title gets of a host pad: its sticks in the shape the menu gives them ([`sticks`]), then
+/// what the keys and the mouse press on it. The poll and a read beside it (`fresh`) both make it
+/// here: `crate::stickhook` knows a stick by its exact position in a reading.
+fn for_title(pad: PadState, keys: &PadState) -> PadState {
+    with_keys(sticks::shaped(pad), keys)
 }
 
 /// The performance panel's key, F9 (`hle_gpu::overlay::perf`): each
@@ -1188,7 +1196,7 @@ impl State {
             // start screen) never heard the keyboard.
             let keys = self.taps[slot].poll(typed, capture && pad.is_some(), now);
             self.typed[slot] = keys;
-            let pad = pad.map(|p| with_keys(p, &keys));
+            let pad = pad.map(|p| for_title(p, &keys));
             self.update(devices, slot, pad.map(Value::Pad), now, &mut events);
         }
         self.update(devices, KEYBOARD, Some(Value::Keys(keys)), now, &mut events);

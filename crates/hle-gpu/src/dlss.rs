@@ -1688,6 +1688,7 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
     for (i, v) in render.iter().chain(&upscale).enumerate() {
         SIZES[i].store(*v, Relaxed);
     }
+    crate::overlay::perf::upscaled([render[0], render[1]], [upscale[0], upscale[1]]);
     // DLSS and FSR alike: the sizes of this dispatch set the texture bias's
     // part (`HLE_MIP_BIAS`; only kept when that is off).
     if upscale[0] > 0 && render[0] > 0 {

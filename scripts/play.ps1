@@ -23,7 +23,8 @@
 # -StreamBudget auto (the default: the engine's own, by the card's memory) or MB: what the title may
 #               stream into the card (--stream-budget)
 # -EmptyLists   skip (the default) or send: lists with nothing for the card; HLE_SKIP_EMPTY_LISTS
-# -Counter      off (the default), small or medium: the performance panel; HLE_PERF_OVERLAY
+# -Counter      off (the default), fps, small (one line) or medium (full): the performance panel;
+#               HLE_PERF_OVERLAY
 # -Preset       auto (the default) or off: the engine's generic preset; HLE_PRESET
 # -List         only print the settings this start would have, and stop
 # -More         other settings, "NAME=value;NAME=value" (or a hashtable), over the ones above
@@ -47,7 +48,7 @@ param(
     [string]$PipelineThreads = 'auto',
     [ValidatePattern('^(auto|[1-9][0-9]{2,5})$')][string]$StreamBudget = 'auto',
     [ValidateSet('skip', 'send')][string]$EmptyLists = 'skip',
-    [ValidateSet('off', 'small', 'medium')][string]$Counter = 'off',
+    [ValidateSet('off', 'fps', 'small', 'medium')][string]$Counter = 'off',
     [ValidateSet('auto', 'off')][string]$Preset = 'auto',
     [switch]$List,
     [object]$More = @{}
@@ -124,7 +125,7 @@ if ($SkipMovies) { $settings.HLE_SKIP_BINK = $(if ($SkipMovies -eq 'all') { 'all
 if ($Cores -ne 'fast') { $settings.HLE_CORES = $Cores }
 if ($PipelineThreads -ne 'auto') { $settings.HLE_PRELOAD_THREADS = $PipelineThreads }
 if ($EmptyLists -eq 'send') { $settings.HLE_SKIP_EMPTY_LISTS = '0' }
-if ($Counter -ne 'off') { $settings.HLE_PERF_OVERLAY = $(if ($Counter -eq 'small') { 'mini' } else { 'medium' }) }
+if ($Counter -ne 'off') { $settings.HLE_PERF_OVERLAY = $(if ($Counter -eq 'small') { 'mini' } else { $Counter }) }
 if ($Preset -eq 'off') { $settings.HLE_PRESET = 'off' }
 foreach ($k in $More.Keys) { $settings[$k] = [string]$More[$k] }
 

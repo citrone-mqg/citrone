@@ -25,7 +25,7 @@ use std::time::Instant;
 
 use super::stats::Samples;
 use super::{
-    Device, DEVICES, HUB, Hub, PADS, PadState, PadsRead, State, Value, lock, menu_poll_state, now, with_keys,
+    Device, DEVICES, HUB, Hub, PADS, PadState, PadsRead, State, Value, for_title, lock, menu_poll_state, now,
 };
 
 /// The host is not asked again within this time (microseconds).
@@ -111,7 +111,7 @@ impl State {
             if let Some(pad) = pad
                 && self.slots[slot].connected
             {
-                let pad = with_keys(pad, &self.typed[slot]);
+                let pad = for_title(pad, &self.typed[slot]);
                 self.update(devices, slot, Some(Value::Pad(pad)), now, &mut events);
             }
         }

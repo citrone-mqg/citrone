@@ -3949,6 +3949,9 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
                 _ => C_BUILDS,
             };
             C[counter].fetch_add(1, Ordering::Relaxed);
+            if counter == C_TOPS {
+                crate::overlay::perf::rays_built();
+            }
             crate::framebook::add(
                 match counter {
                     C_TOPS => crate::framebook::Sum::RayTops,

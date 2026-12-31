@@ -984,7 +984,7 @@ pub fn menu_choices(exe: &Path, stream: Option<u64>, card: Option<u64>) -> (Opti
     let Ok(storage) = cfg.data_subdir(&format!("{:08X}/storage", title.id)) else { return (stream, card) };
     let settings = storage.with_file_name("settings.ini");
     let value = |key: &str| hle_system::settings::menu_value(&settings, key);
-    let vars: [(&str, &'static str, fn(&str) -> Option<&'static str>); 19] = [
+    let vars: [(&str, &'static str, fn(&str) -> Option<&'static str>); 20] = [
         ("controls", "HLE_CONTROLS", |v| match v {
             "mnk" => Some("mnk"),
             "pad" => Some("pad"),
@@ -1035,14 +1035,16 @@ pub fn menu_choices(exe: &Path, stream: Option<u64>, card: Option<u64>) -> (Opti
         ("fsr_version", "HLE_FSR_VERSION", fsr_version_from_menu),
         ("fg_backend", "HLE_FG_BACKEND", |v| (v == "streamline").then_some("streamline")),
         ("perf_overlay", "HLE_PERF_OVERLAY", |v| match v {
-            "mini" => Some("mini"),
-            "1" | "medium" => Some("medium"),
+            "fps" => Some("fps"),
+            "mini" | "small" | "line" => Some("mini"),
+            "1" | "medium" | "full" => Some("medium"),
             _ => None,
         }),
         ("advisor", "HLE_NO_ADVISOR", |v| (v == "0").then_some("1")),
         ("stretch", "HLE_STRETCH", |v| (v == "1").then_some("1")),
         ("display_mode", "HLE_DISPLAY_MODE", |v| (v == "borderless").then_some("borderless")),
         ("panel_corner", "HLE_PANEL_CORNER", |v| match v {
+            "top-center" => Some("top-center"),
             "top-right" => Some("top-right"),
             "bottom-left" => Some("bottom-left"),
             "bottom-right" => Some("bottom-right"),
@@ -1051,7 +1053,7 @@ pub fn menu_choices(exe: &Path, stream: Option<u64>, card: Option<u64>) -> (Opti
         ("panel_opacity", "HLE_PANEL_OPACITY", |v| match v {
             "0" => Some("0"),
             "25" => Some("25"),
-            "75" => Some("75"),
+            "50" => Some("50"),
             "100" => Some("100"),
             _ => None,
         }),
@@ -1069,16 +1071,10 @@ pub fn menu_choices(exe: &Path, stream: Option<u64>, card: Option<u64>) -> (Opti
             "150" => Some("150"),
             _ => None,
         }),
-        ("panel_color", "HLE_PANEL_COLOR", |v| match v {
-            "plum" => Some("plum"),
-            "graphite" => Some("graphite"),
-            "navy" => Some("navy"),
-            "petrol" => Some("petrol"),
-            "forest" => Some("forest"),
-            "wine" => Some("wine"),
-            "violet" => Some("violet"),
-            "brown" => Some("brown"),
-            "midnight" => Some("midnight"),
+        ("panel_color", "HLE_PANEL_COLOR", |v| (v == "black").then_some("black")),
+        ("panel_wait_detail", "HLE_WAIT_DETAIL", |v| match v {
+            "minimal" => Some("minimal"),
+            "full" => Some("full"),
             _ => None,
         }),
     ];

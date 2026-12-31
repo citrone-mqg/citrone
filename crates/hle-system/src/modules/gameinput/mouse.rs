@@ -2694,6 +2694,8 @@ pub fn handle_window_message(
     if pad_cursor::handle(hwnd, message, wparam, lparam) {
         return true;
     }
+    // (The menu only looks: nothing below goes by it.)
+    crate::settings::pointer_heard(hwnd, message, wparam, lparam);
     if !mnk_enabled() {
         if owns_capture(target) {
             MAP_RELEASED.store(false, Ordering::Relaxed);

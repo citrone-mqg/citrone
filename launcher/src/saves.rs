@@ -12,6 +12,9 @@
 //!
 //! `<data>` is what the start uses: `HLE_DATA_DIR` in the Extra settings, else in the environment,
 //! else `data_dir` of the settings file (hle.toml), else `%LOCALAPPDATA%\hle\data`.
+//!
+//! A backup, or the saves a zip brought (`%LOCALAPPDATA%\hle\save-imports\<when>`, a data folder too),
+//! may have a name the player gave it: `name.txt` in its folder, which keeps its own name.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -31,6 +34,12 @@ pub(crate) struct Save {
     pub bytes: u64,
 }
 
+/// The folder of the engine's only user (`xuser.rs`, its XUID): the saves under another one are not
+/// listed by the game.
+const USER: &str = "0009000000000001";
+/// A name the player gives: at most this many letters.
+const NAME_AT_MOST: usize = 60;
+
 /// A folder of a title's data: `<data>\<title id>`.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Place {
@@ -39,6 +48,10 @@ pub(crate) struct Place {
     pub saves: Vec<Save>,
     /// The title's own settings saved there (its settings profile).
     pub profile: bool,
+    /// It has saves, and all of them are under another player's folder: the game will not list them.
+    pub other_profile: bool,
+    /// The name the player gave it ("" for none).
+    pub name: String,
 }
 
 impl Place {
@@ -82,7 +95,15 @@ fn newest_version(container: &Path) -> Option<PathBuf> {
 
 /// The saves of `<data>\<title>\saves`, newest first.
 pub(crate) fn read_place(data: &Path, title: &str) -> Place {
-    let mut place = Place { data: data.to_path_buf(), title: title.to_string(), saves: Vec::new(), profile: false };
+    let mut place = Place {
+        data: data.to_path_buf(),
+        title: title.to_string(),
+        saves: Vec::new(),
+        profile: false,
+        other_profile: false,
+        name: name_of(data),
+    };
+    let mut own = false;
     let root = data.join(title).join("saves");
     let mut containers = Vec::new();
     for user in fs::read_dir(&root).into_iter().flatten().flatten() {
@@ -117,7 +138,9 @@ pub(crate) fn read_place(data: &Path, title: &str) -> Place {
         let bytes: u64 = fs::read_dir(&v).into_iter().flatten().flatten().filter_map(|e| e.metadata().ok()).map(|m| m.len()).sum();
         let file_time = fs::metadata(v.join("0")).and_then(|m| m.modified()).map(unix).unwrap_or(0);
         place.saves.push(Save { container: name, name: shown, when: if when > 0 { when } else { file_time }, bytes });
+        own |= c.strip_prefix(&root).is_ok_and(|p| p.starts_with(USER));
     }
+    place.other_profile = !place.saves.is_empty() && !own;
     place.saves.sort_by(|a, b| b.when.cmp(&a.when).then(a.container.cmp(&b.container)));
     place
 }
@@ -296,6 +319,44 @@ pub(crate) fn backups(local: &Path) -> PathBuf {
     local.join("hle").join("save-backups")
 }
 
+/// Where the saves of a zip go: beside the backups, `save-imports\<when>`, a data folder each.
+fn imports(backups: &Path) -> PathBuf {
+    backups.with_file_name("save-imports")
+}
+
+/// A name as it is kept: one line, no control characters, [`NAME_AT_MOST`] letters.
+fn clean_name(name: &str) -> String {
+    let line: String = name.chars().filter(|c| !c.is_control()).collect();
+    line.trim().chars().take(NAME_AT_MOST).collect::<String>().trim_end().to_string()
+}
+
+/// The name the player gave a backup or the saves of a zip ("" for none, and for any other folder).
+pub(crate) fn name_of(data: &Path) -> String {
+    let kept = |n: &str| data.parent().and_then(Path::file_name).is_some_and(|p| p.eq_ignore_ascii_case(n));
+    if !kept("save-backups") && !kept("save-imports") {
+        return String::new();
+    }
+    fs::read_to_string(data.join("name.txt")).ok().and_then(|t| t.lines().next().map(clean_name)).unwrap_or_default()
+}
+
+/// Gives a backup, or the saves of a zip, a name; an empty one takes it away.
+pub(crate) fn set_name(folder: &Path, name: &str, backups: &Path) -> Result<(), String> {
+    // One of the folders in the backups or in the zips' folder, and no other place.
+    let one = |root: &Path| folder.strip_prefix(root).is_ok_and(|rel| matches!(rel.components().collect::<Vec<_>>()[..], [std::path::Component::Normal(_)]));
+    if (!one(backups) && !one(&imports(backups))) || !folder.is_dir() {
+        return Err(format!("{} is not a backup.", folder.display()));
+    }
+    let (file, name) = (folder.join("name.txt"), clean_name(name));
+    let done = if !name.is_empty() {
+        fs::write(&file, name)
+    } else if file.exists() {
+        fs::remove_file(&file)
+    } else {
+        Ok(())
+    };
+    done.map_err(|e| format!("{}: {e}", file.display()))
+}
+
 /// A backup of the saves of `title` in `data`: `saves` (and the title's `storage`, where it keeps its
 /// own files) copied to `<backups>\<stamp>\<title>`. The folder made.
 pub(crate) fn back_up(data: &Path, title: &str, backups: &Path, stamp: &str) -> Result<PathBuf, String> {
@@ -444,6 +505,162 @@ pub(crate) fn copy_in(from: &Path, data: &Path, title: &str, backups: &Path, sta
         }
     }
     Ok(kept)
+}
+
+/// Every container of saves under `root` (`<name>~<hash>` with a version in it), at most twelve folders down.
+fn containers_in(root: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let mut stack = vec![(root.to_path_buf(), 0)];
+    while let Some((dir, depth)) = stack.pop() {
+        for e in fs::read_dir(&dir).into_iter().flatten().flatten() {
+            if !e.file_type().is_ok_and(|t| t.is_dir()) {
+                continue;
+            }
+            if e.file_name().to_string_lossy().contains('~') && newest_version(&e.path()).is_some() {
+                out.push(e.path());
+            } else if depth < 12 {
+                stack.push((e.path(), depth + 1));
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+/// The saves in an unpacked zip made into a data folder of its own, `to`: whatever folders are around
+/// them, each container goes where the engine looks for it, `<title>\saves\<user>\<configuration>`. The
+/// player's folder stays the one it came with; a part the zip left out is taken from the saves in use
+/// (`mine`). Of the same save more than once, the newest. How many saves it has; nothing is left in `to`
+/// when there is none.
+pub(crate) fn import(unpacked: &Path, to: &Path, mine: Option<(&Path, &str)>) -> Result<usize, String> {
+    let hex = |s: &str, n: usize| s.len() == n && s.bytes().all(|b| b.is_ascii_hexdigit());
+    let guid = |s: &str| s.len() == 36 && s.bytes().all(|b| b == b'-' || b.is_ascii_hexdigit());
+    let my_config = mine.and_then(|(data, title)| {
+        let user = data.join(title).join("saves").join(USER);
+        fs::read_dir(user).ok()?.flatten().filter_map(|e| e.file_name().to_str().map(String::from)).find(|n| guid(n))
+    });
+    let mut found: Vec<(u64, PathBuf, PathBuf, String)> = Vec::new();
+    for c in containers_in(unpacked) {
+        let up: Vec<PathBuf> = c.ancestors().skip(1).take_while(|p| p.starts_with(unpacked) && *p != unpacked).map(Path::to_path_buf).collect();
+        let named = |i: usize| up.get(i).and_then(|p| p.file_name()).and_then(|n| n.to_str()).unwrap_or("").to_string();
+        let config = Some(named(0)).filter(|n| guid(n));
+        let user = if config.is_some() { Some(named(1)).filter(|n| hex(n, 16)) } else { None };
+        // The title: the folder its `saves` are in, else the end of its configuration's name, else mine.
+        let title = (1..up.len()).filter(|&i| named(i - 1) == "saves").map(named).find(|n| is_title(n));
+        let title = title.or_else(|| config.as_deref().map(|g| g[28..].to_ascii_uppercase()).filter(|t| is_title(t) && t != "00000000"));
+        let Some(title) = title.or_else(|| mine.map(|m| m.1.to_string()).filter(|t| is_title(t))) else { continue };
+        let Some(config) = config.or_else(|| my_config.clone()) else { continue };
+        let file = c.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+        let name = file.split('~').next().unwrap_or("");
+        if name.is_empty() {
+            continue;
+        }
+        let head = newest_version(&c).and_then(|v| fs::read(v.join("1")).ok()).unwrap_or_default();
+        let when = read_header(&head).map_or(0, |h| h.1);
+        let rel = Path::new(&title).join("saves").join(user.as_deref().unwrap_or(USER)).join(config).join(container_dir(name));
+        found.push((when, c, rel, title));
+    }
+    // The newest first: the older ones find their place taken.
+    found.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+    let fill = || -> std::io::Result<usize> {
+        for (_, from, rel, title) in &found {
+            let dest = to.join(rel);
+            if dest.exists() {
+                continue;
+            }
+            copy_tree(from, &dest)?;
+            // The title's own files, kept beside its saves.
+            let beside = from.ancestors().find(|p| p.ends_with("saves")).and_then(Path::parent).map(|p| p.join("storage"));
+            let storage = to.join(title).join("storage");
+            if let Some(b) = beside.filter(|b| b.starts_with(unpacked) && b.is_dir())
+                && !storage.exists()
+            {
+                copy_tree(&b, &storage)?;
+            }
+        }
+        Ok(titles(to).iter().map(|t| read_place(to, t).saves.len()).sum())
+    };
+    let done = fill().map_err(|e| format!("{}: {e}", to.display()));
+    if !matches!(done, Ok(n) if n > 0) {
+        let _ = fs::remove_dir_all(to);
+    }
+    match done {
+        Ok(0) => Err("There are no saves of this game in it.".to_string()),
+        other => other,
+    }
+}
+
+/// The page's messages that are this module's (the others of the Saves tab are in `window.rs`); true
+/// when `name` was one.
+#[cfg(windows)]
+pub(crate) fn message(name: &str, data: &[&str]) -> bool {
+    use crate::window::{args, local_dir, saves_again};
+    let shot = args().shot.is_some();
+    match name {
+        "savesName" => {
+            let folder = Path::new(data.first().copied().unwrap_or("").trim());
+            let name = data.get(1).copied().unwrap_or("");
+            if !shot {
+                match set_name(folder, name, &backups(&local_dir())) {
+                    Ok(()) if clean_name(name).is_empty() => saves_again("The name was taken away.", "ok"),
+                    Ok(()) => saves_again("Named. A backup with a name is never removed by itself.", "ok"),
+                    Err(e) => saves_again(&format!("Not named: {e}"), "bad"),
+                }
+            }
+        }
+        "savesZip" => {
+            if !shot {
+                crate::window::later_run(|hwnd| {
+                    if let Some(zip) = crate::care::ask_file(hwnd, "Pick a zip with saves", "Zip files (*.zip)", "*.zip") {
+                        std::thread::spawn(move || {
+                            let (text, level) = match from_zip(&zip) {
+                                Ok(text) => (text, "ok"),
+                                Err(e) => (format!("Nothing was brought in. {e}"), "bad"),
+                            };
+                            saves_again(&text, level);
+                        });
+                    }
+                });
+            }
+        }
+        _ => return false,
+    }
+    true
+}
+
+/// The saves of a zip put beside the others, in a folder of their own: what to say of it.
+#[cfg(windows)]
+fn from_zip(zip: &Path) -> Result<String, String> {
+    use crate::library::unzip;
+    const JOB: (&str, &str) = ("savesZip", "Bringing in the saves");
+    let stamp = crate::window::local_time(true);
+    let work = std::env::temp_dir().join(format!("citrone-saves-{}-{stamp}", std::process::id()));
+    let _ = fs::remove_dir_all(&work);
+    let mut last = None;
+    let unpacked = unzip::extract(zip, &work, &unzip::Limits { files: 20_000, bytes: 2 << 30 }, &mut |got, all| {
+        let percent = (got * 100 / all.max(1)) as u32;
+        if last != Some(percent / 5) {
+            last = Some(percent / 5);
+            crate::care::job(JOB.0, JOB.1, Some(percent), "Unpacking the zip", true, false, false);
+        }
+        !crate::care::cancelled(JOB.0)
+    });
+    // Beside the saves in use, whose folder says what the zip may leave out.
+    let mine = crate::window::game_settings_file().ok();
+    let mine = mine.as_deref().and_then(|f| Some((f.parent()?.parent()?, f.parent()?.file_name()?.to_str()?)));
+    let to = imports(&backups(&crate::window::local_dir())).join(&stamp);
+    let done = unpacked.and_then(|()| import(&work, &to, mine));
+    let _ = fs::remove_dir_all(&work);
+    crate::care::job(JOB.0, JOB.1, None, if done.is_ok() { "Done" } else { "It did not work" }, false, true, done.is_ok());
+    let count = done?;
+    let name = zip.file_stem().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    let _ = set_name(&to, &name, &backups(&crate::window::local_dir()));
+    let other = titles(&to).iter().any(|t| read_place(&to, t).other_profile);
+    Ok(format!(
+        "{count} save{} brought in, with the other folders below: yours are as they were.{}",
+        if count == 1 { "" } else { "s" },
+        if other { " They are another player's: the game lists one only after you put it in a slot of yours." } else { "" }
+    ))
 }
 
 /// A slot of the game's load menu: `SARC0000`... `SARC0014` the manual ones, `SARC0015` the autosave.
@@ -655,12 +872,15 @@ pub(crate) fn json(place: &Place, from: &str, others: &[Place], backups: &Path, 
     };
     let place_json = |p: &Place| {
         format!(
-            r#"{{"data":{},"title":{},"profile":{},"newest":{},"backup":{},"saves":[{}]}}"#,
+            r#"{{"data":{},"title":{},"profile":{},"otherProfile":{},"name":{},"newest":{},"backup":{},"zip":{},"saves":[{}]}}"#,
             json_path(&p.data),
             json_str(&p.title),
             p.profile,
+            p.other_profile,
+            json_str(&p.name),
             p.newest(),
             p.data.starts_with(backups),
+            p.data.starts_with(imports(backups)),
             p.saves.iter().map(save).collect::<Vec<_>>().join(",")
         )
     };
@@ -806,6 +1026,94 @@ mod tests {
         // Only a folder in the backups.
         assert!(restore(&mine, &mine, "7952987A", &backups, "x").is_err());
         assert!(restore(&backups.join("..").join("data"), &mine, "7952987A", &backups, "x").is_err());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_backup_takes_a_name() {
+        let root = std::env::temp_dir().join(format!("hle-saves-name-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let (mine, backups) = (root.join("data"), root.join("save-backups"));
+        save(&mine, "SARC0000", 1, Some("First"), 100);
+        let kept = back_up(&mine, "7952987A", &backups, "20261231-100000").unwrap();
+        assert_eq!(read_place(&kept, "7952987A").name, "");
+        set_name(&kept, "  Before the \u{1}last heist\r\n ", &backups).unwrap();
+        assert_eq!(read_place(&kept, "7952987A").name, "Before the last heist");
+        // It is still the last backup made by hand, and has its name on the page.
+        let last = last_backup(&backups, "7952987A").unwrap();
+        assert!(json(&read_place(&mine, "7952987A"), "x", &[], &backups, Some(&last)).contains(r#""name":"Before the last heist","newest":100,"backup":true,"zip":false,"#));
+        set_name(&kept, &"a".repeat(200), &backups).unwrap();
+        assert_eq!(name_of(&kept).len(), NAME_AT_MOST);
+        set_name(&kept, " ", &backups).unwrap();
+        assert!(name_of(&kept).is_empty() && !kept.join("name.txt").exists());
+        set_name(&kept, "", &backups).unwrap();
+        // Only one of the backups, or of the zips' folders.
+        for no in [mine.clone(), backups.clone(), kept.join("7952987A"), backups.join("..").join("data"), backups.join("gone")] {
+            assert!(set_name(&no, "x", &backups).is_err(), "{}", no.display());
+        }
+        let brought = imports(&backups).join("20261231-110000");
+        fs::create_dir_all(&brought).unwrap();
+        set_name(&brought, "From a friend", &backups).unwrap();
+        assert_eq!(name_of(&brought), "From a friend");
+        // A name.txt anywhere else is not a name of ours.
+        fs::write(mine.join("name.txt"), "x").unwrap();
+        assert_eq!(name_of(&mine), "");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// The saves of a zip, whatever is around them, become a data folder; another player's are told apart.
+    #[test]
+    fn the_saves_of_a_zip_become_a_folder_of_saves() {
+        const CONFIG: &str = "00000000-0000-0000-0000-00007952987a";
+        let root = std::env::temp_dir().join(format!("hle-saves-zip-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let (mine, backups) = (root.join("data"), root.join("save-backups"));
+        save(&mine, "SARC0000", 1, Some("Mine"), 100);
+        fs::create_dir_all(mine.join("7952987A").join("storage")).unwrap();
+        fs::write(mine.join("7952987A").join("storage").join("GA411_1"), b"x").unwrap();
+        assert!(!read_place(&mine, "7952987A").other_profile);
+
+        // As the launcher's own backups are, inside another folder.
+        let zip = root.join("one");
+        copy_tree(&mine, &zip.join("my saves")).unwrap();
+        let to = imports(&backups).join("1");
+        assert_eq!(import(&zip, &to, None), Ok(1));
+        let p = read_place(&to, "7952987A");
+        assert_eq!((p.saves[0].name.as_str(), p.other_profile), ("Mine", false));
+        assert!(to.join("7952987A").join("storage").join("GA411_1").is_file());
+        let at = to.join("7952987A").join("saves").join(USER).join(CONFIG).join(container_dir("SARC0000"));
+        assert!(at.join("v1").join("manifest").is_file());
+
+        // Only a player's folder, not this engine's: its saves come in, said to be another's; two copies of
+        // one save: the newest.
+        let one = mine.join("7952987A").join("saves").join(USER);
+        let zip = root.join("two");
+        copy_tree(&one, &zip.join("a").join("000901F000000007")).unwrap();
+        save(&root.join("later"), "SARC0000", 4, Some("Later"), 900);
+        copy_tree(&root.join("later").join("7952987A").join("saves").join(USER), &zip.join("b").join("000901F000000007")).unwrap();
+        let to = imports(&backups).join("2");
+        assert_eq!(import(&zip, &to, None), Ok(1));
+        let p = read_place(&to, "7952987A");
+        assert_eq!((p.saves[0].name.as_str(), p.other_profile), ("Later", true));
+        assert!(json(&p, "x", &[], &backups, None).contains(r#""otherProfile":true,"name":"","newest":900,"backup":false,"zip":true,"#));
+        // Put in a slot of mine, it is one of mine.
+        slot_put((&to, "7952987A", "SARC0000"), &mine, "7952987A", "SARC0002", &backups, "20261231-120000").unwrap();
+        assert!(!read_place(&mine, "7952987A").other_profile);
+        assert_eq!(read_place(&mine, "7952987A").saves.len(), 2);
+
+        // Only the containers: the rest is as in the saves in use, or there is no way to know it.
+        let zip = root.join("three");
+        copy_tree(&one.join(CONFIG), &zip.join("saves I found")).unwrap();
+        let to = imports(&backups).join("3");
+        assert!(import(&zip, &to, None).is_err());
+        assert!(!to.exists());
+        assert_eq!(import(&zip, &to, Some((mine.as_path(), "7952987A"))), Ok(2));
+        assert!(!read_place(&to, "7952987A").other_profile);
+        // No saves in it.
+        let zip = root.join("four");
+        fs::create_dir_all(zip.join("7952987A").join("saves")).unwrap();
+        assert!(import(&zip, &imports(&backups).join("4"), Some((mine.as_path(), "7952987A"))).is_err());
+        assert!(!imports(&backups).join("4").exists());
         let _ = fs::remove_dir_all(&root);
     }
 

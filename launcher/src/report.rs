@@ -6,10 +6,11 @@
 //! taken from another of its lines (the frame rate from the times between presents), else the
 //! report says why it is not there and what it looked for.
 //!
-//! In play: the frame line's five-second stretches with the world drawn ([`in_play`]). The loads,
-//! the menus (the title's, the pause menu, the world map, a change in the F10 menu) and the
-//! stretches that are part one and part the other are left out of the frame rate, its line and the
-//! stutters; the log keeps them.
+//! In play: the engine tells it frame by frame, from each frame's draws, and says it beside each
+//! frame line ("in play: ...", `hle-gpu` `playtime.rs`; [`Told`]). In an older engine's log, the
+//! frame line's five-second stretches with the world drawn ([`in_play`]). Either way the loads and
+//! the menus (the title's, the pause menu, the world map, the F10 menu) are left out of the frame
+//! rate, its line, the lows and the stutters; the log keeps them.
 
 use std::fs;
 use std::io::{BufRead, BufReader};
@@ -77,7 +78,23 @@ pub(crate) struct Stretch {
     pub(crate) menu: bool,
     /// How busy the card was in it, in percent ("the card about 49% busy"), when the line says it.
     pub(crate) busy: Option<f64>,
+    /// Its play as the engine tells it, frame by frame: frames and seconds.
+    pub(crate) told: Option<(f64, f64)>,
 }
+
+/// The engine's own account of the play so far, from the last "in play:" line of the log.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Told {
+    pub(crate) secs: f64,
+    pub(crate) fps: f64,
+    /// The rate of the slowest hundredth and of the slowest thousandth of the frames.
+    pub(crate) low1: f64,
+    pub(crate) low01: f64,
+    pub(crate) longest: f64,
+}
+
+/// Seconds of play a stretch needs for its frame rate and the card's share to be the play's.
+const TOLD_LEAST: f64 = 2.0;
 
 /// What a log says of its start.
 #[derive(Debug, Default, PartialEq)]
@@ -118,10 +135,115 @@ pub(crate) struct Report {
     pub(crate) no_rt: bool,
     /// How busy the card was in each stretch in play that says it, in percent.
     pub(crate) busy: Vec<f64>,
+    /// The engine's own account of the play, frame by frame; `None` in an older engine's log.
+    pub(crate) told: Option<Told>,
+    /// The engine's own exit code, from the start script's last line ("Ended after ..., the last
+    /// program's exit code N."): the script itself ends with 0 however the game went. None when the
+    /// line is not there (the start was stopped, or the script never got that far).
+    pub(crate) exit: Option<i32>,
+    /// What the engine knows of why the game ended itself: the cause and what helps, as it says them.
+    pub(crate) known: Option<(String, String)>,
+    /// Where it crashed: "module+0x1234".
+    pub(crate) fault: Option<String>,
+    /// The graphics driver took the card away ("host GPU failure").
+    pub(crate) card_lost: bool,
+    /// Why nothing ran: the error the engine ended with ("Error: ..."), or the start script's own refusal
+    /// ("... Nothing started.").
+    pub(crate) refused: Option<String>,
+    /// How many times the PC's memory ran out, and the card's (None: the log does not say its use).
+    pub(crate) ram_out: u32,
+    pub(crate) card_out: Option<u32>,
+    /// What was changed from the F10 menu, first value to last, in the order of the first change.
+    pub(crate) f10: Vec<Changed>,
+    /// The mods the engine loaded, or tried to.
+    pub(crate) mods: Vec<ModSaid>,
+}
+
+/// A setting changed in game.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Changed {
+    pub(crate) name: String,
+    pub(crate) from: String,
+    pub(crate) to: String,
+}
+
+/// How a mod went at a start; `error` in plain words, empty when it loaded.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ModSaid {
+    pub(crate) name: String,
+    pub(crate) ok: bool,
+    pub(crate) error: String,
+}
+
+/// What a mod's load error means (Windows' code for `LoadLibrary`), in plain words.
+fn mod_error(code: u32) -> String {
+    match code {
+        2 | 3 => "Its file is not there any more.".to_owned(),
+        5 => "Windows refused to open it: its permissions, or an antivirus that blocks it.".to_owned(),
+        126 => "A file it needs is missing: look for one that came with it, or for the Visual C++ runtime.".to_owned(),
+        127 => "It is made for another version of a file it uses.".to_owned(),
+        193 => "It is not a 64-bit program file, or it is damaged.".to_owned(),
+        225 | 226 => "The antivirus blocked it.".to_owned(),
+        577 | 1260 | 4551 => "A Windows security rule does not let it run.".to_owned(),
+        1114 => "It gave up by itself while starting.".to_owned(),
+        n => format!("Windows error {n}."),
+    }
+}
+
+/// The engine's line on a mod: `Mod X loaded (path).`, `Mod X did not load (Windows error N): ...`.
+/// One left to its own loader (`Mod X: left to ...`) says nothing of how it went.
+fn mod_line(line: &str) -> Option<ModSaid> {
+    let rest = line.strip_prefix("Mod ")?;
+    if let Some((name, after)) = rest.split_once(" did not load (Windows error ") {
+        let code = after.split(')').next()?.trim().parse().ok()?;
+        return Some(ModSaid { name: name.to_owned(), ok: false, error: mod_error(code) });
+    }
+    let (name, _) = rest.split_once(" loaded (")?;
+    Some(ModSaid { name: name.to_owned(), ok: true, error: String::new() })
+}
+
+/// A change made from the F10 menu: `settings       menu: <key> <from> -> <to>, <when>; ...`, or with no
+/// value before (`<key> -> <to>`, `<key> at the next start -> <to>`). The title's own value is `default`.
+fn f10_line(line: &str) -> Option<Changed> {
+    let rest = line.strip_prefix("settings ")?.trim_start().strip_prefix("menu: ")?;
+    let (left, right) = rest.split_once(" -> ")?;
+    let (name, from) = left.split_once(' ').unwrap_or((left, ""));
+    let from = if from == "at the next start" { "" } else { from };
+    let to = right.split([',', ';']).next().unwrap_or(right).trim_end_matches(" at the next start");
+    // F9's own size is not kept: it is no setting changed.
+    if name == "panel_shown" || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
+        return None;
+    }
+    let own = |v: &str| {
+        let v = v.trim();
+        if v == "title" || v.starts_with("title (") || v.starts_with("default (") { "default".to_owned() } else { v.to_owned() }
+    };
+    Some(Changed { name: name.to_owned(), from: own(from), to: own(to) })
+}
+
+/// A change added to the list: one line a setting, from its first value to its last.
+fn f10_add(list: &mut Vec<Changed>, new: Changed) {
+    match list.iter_mut().find(|c| c.name == new.name) {
+        Some(c) => c.to = new.to,
+        None => list.push(new),
+    }
+}
+
+/// The exit code in the start script's last line.
+fn exit_line(line: &str) -> Option<i32> {
+    if !line.starts_with("Ended after ") {
+        return None;
+    }
+    let (_, n) = line.split_once("the last program's exit code ")?;
+    // Written signed; an unsigned one is the same 32 bits.
+    n.trim().trim_end_matches('.').parse::<i64>().ok().map(|n| n as i32)
 }
 
 impl Report {
     pub(crate) fn mean_fps(&self) -> Option<f64> {
+        if let Some(t) = self.told {
+            return Some(t.fps);
+        }
         (!self.fps.is_empty()).then(|| self.fps.iter().sum::<f64>() / self.fps.len() as f64)
     }
 
@@ -214,6 +336,9 @@ impl Report {
 
     /// The worst stutter in play, or why it is not known.
     pub(crate) fn stutter_text(&self) -> String {
+        if let Some(t) = self.told {
+            return format!("1% low {:.0} fps, 0.1% low {:.0} fps, longest frame {:.0} ms", t.low1, t.low01, t.longest);
+        }
         if let Some((p99, longest)) = self.stutter {
             return format!("{p99:.1} ms / {longest:.1} ms");
         }
@@ -347,7 +472,13 @@ fn number_after(line: &str, word: &str) -> Option<f64> {
 
 pub(crate) fn read(log: &Path) -> Option<Report> {
     let f = fs::File::open(log).ok()?;
-    Some(from_lines(BufReader::new(f).lines().map_while(Result::ok)))
+    // Bytes that are no text (a crash can cut a line) are shown as such: the lines after them count too.
+    Some(from_lines(BufReader::new(f).split(b'\n').map_while(Result::ok).map(|mut b| {
+        if b.last() == Some(&b'\r') {
+            b.pop();
+        }
+        String::from_utf8(b).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned())
+    })))
 }
 
 pub(crate) fn from_lines(lines: impl Iterator<Item = String>) -> Report {
@@ -360,6 +491,11 @@ pub(crate) fn from_lines(lines: impl Iterator<Item = String>) -> Report {
     let mut presents: Option<(f64, f64)> = None;
     // A setting changed from the F10 menu since the last frame line.
     let mut menu_change = false;
+    // The 'in play' line waiting for its frame line (written just before it).
+    let mut told: Option<(f64, f64)> = None;
+    // What the engine counts since its start: the last count seen; whether the card was past its budget.
+    let mut cut = 0.0;
+    let mut past_budget = false;
     for line in lines {
         let line = plain(line);
         let t = time_of(&line);
@@ -399,13 +535,18 @@ pub(crate) fn from_lines(lines: impl Iterator<Item = String>) -> Report {
             }
             let presents = presents.take();
             let menu = std::mem::take(&mut menu_change);
+            let told = told.take();
             if at_menu {
                 let draws = number_before(&line, " draws/frame").filter(|d| d.is_finite() && *d >= 0.0);
                 let busy = line.contains("% busy").then(|| number_before(&line, "% busy")).flatten().filter(|b| b.is_finite() && *b >= 0.0);
-                r.stretches.push(Stretch { fps, draws, secs, presents, menu, busy });
+                r.stretches.push(Stretch { fps, draws, secs, presents, menu, busy, told });
             } else {
                 r.fps_before_menu.push(fps);
             }
+        }
+        if let Some((of_line, so_far)) = in_play_line(&line) {
+            told = Some(of_line);
+            r.told = Some(so_far);
         }
         if line.contains("times between presents over")
             && let (Some(p99), Some(longest)) = (number_after(&line, "99th"), number_after(&line, "longest"))
@@ -424,6 +565,62 @@ pub(crate) fn from_lines(lines: impl Iterator<Item = String>) -> Report {
         if line.contains("host device: no DXR, run anyway") {
             r.no_rt = true;
         }
+        if let Some(c) = f10_line(&line) {
+            f10_add(&mut r.f10, c);
+        }
+        if let Some(m) = mod_line(&line) {
+            r.mods.retain(|o| o.name != m.name);
+            r.mods.push(m);
+        }
+        if let Some(code) = exit_line(&line) {
+            r.exit = Some(code);
+        }
+        let said = line.trim_start();
+        if let Some(cause) = said.strip_prefix("known cause: ") {
+            r.known = Some((cause.to_owned(), String::new()));
+        } else if let Some(helps) = said.strip_prefix("what helps: ")
+            && let Some((_, h)) = &mut r.known
+        {
+            helps.clone_into(h);
+        }
+        if let Some((_, at)) = line.split_once(": unhandled exception 0x")
+            && let Some((_, at)) = at.split_once(" at ")
+        {
+            r.fault = at.split_whitespace().next().map(str::to_owned);
+        }
+        if line.contains(": host GPU failure: ") {
+            r.card_lost = true;
+        }
+        if let Some(e) = line.strip_prefix("Error: ") {
+            r.refused = Some(e.to_owned());
+        } else if r.timed == 0 && line.ends_with(" Nothing started.") {
+            r.refused = Some(line.clone());
+        }
+        // The PC's memory: a refusal of Windows', or the engine doing without for want of it (a count
+        // since the start: each time it grew).
+        if (line.contains("0x8007000E") && !line.starts_with("page file:"))
+            || line.contains("out of memory creating a heap for placed buffers")
+            || line.contains("no host copy of the texture")
+        {
+            r.ram_out += 1;
+        }
+        if let Some(n) = number_after(&line, "passes cut by a host-RAM cap") {
+            if n > cut {
+                r.ram_out += 1;
+            }
+            cut = n;
+        }
+        // The card's: each time its use went past what Windows gives this program of it.
+        if let Some(used) = number_after(&line, "the card's own in use")
+            && let Some(budget) = number_after(&line, "MB of a budget of")
+        {
+            let past = used > budget && budget > 0.0;
+            let n = r.card_out.get_or_insert(0);
+            if past && !past_budget {
+                *n += 1;
+            }
+            past_budget = past;
+        }
         let lower = line.to_ascii_lowercase();
         if ["panicked", "device_removed", "device removed", "device was lost", "access violation", "crash report"]
             .iter()
@@ -431,6 +628,22 @@ pub(crate) fn from_lines(lines: impl Iterator<Item = String>) -> Report {
         {
             r.broke += 1;
         }
+    }
+    // Put back where it was: not a change.
+    r.f10.retain(|c| c.from != c.to);
+    if let Some(t) = r.told {
+        r.told_apart = true;
+        for s in &r.stretches {
+            let (frames, secs) = s.told.unwrap_or((0.0, 0.0));
+            if secs >= TOLD_LEAST {
+                r.fps.push(frames / secs);
+                r.busy.extend(s.busy);
+            }
+        }
+        r.play_s = t.secs;
+        r.left_out_s = (r.stretches.iter().map(|s| s.secs).sum::<f64>() - t.secs).max(0.0);
+        r.stutter = Some((1000.0 / t.low1.max(0.001), t.longest));
+        return r;
     }
     r.told_apart = r.stretches.iter().any(|s| s.draws.is_some());
     let play = if r.told_apart { in_play(&r.stretches) } else { vec![true; r.stretches.len()] };
@@ -454,6 +667,21 @@ pub(crate) fn from_lines(lines: impl Iterator<Item = String>) -> Report {
     r
 }
 
+/// The engine's "in play:" line: the play since the line before (frames, seconds) and since the
+/// start.
+fn in_play_line(line: &str) -> Option<((f64, f64), Told)> {
+    let (now, so_far) = line[line.find(" in play: ")?..].split_once("; so far ")?;
+    let secs = |s: &str| number_before(s, " s, ");
+    let told = Told {
+        secs: secs(so_far)?,
+        fps: number_before(&so_far[so_far.find(" s, ")? + 4..], " fps, ")?,
+        low1: number_after(so_far, ", 1% low")?,
+        low01: number_after(so_far, ", 0.1% low")?,
+        longest: number_after(so_far, "longest")?,
+    };
+    Some(((number_before(now, " frames in ")?, secs(now)?), told))
+}
+
 /// The report beside `log`: `run-<stamp>.log` → `report-<stamp>.md`.
 pub(crate) fn path_beside(log: &Path) -> PathBuf {
     let name = log.file_stem().and_then(|s| s.to_str()).unwrap_or("run");
@@ -461,12 +689,23 @@ pub(crate) fn path_beside(log: &Path) -> PathBuf {
     log.with_file_name(format!("report-{stamp}.md"))
 }
 
-/// The report as Markdown, for the file beside the log.
+/// The report as Markdown, for the file beside the log. `code` is the start script's own: said only
+/// when the log does not have the engine's.
 pub(crate) fn markdown(r: &Report, log: &Path, seconds: u64, code: i32) -> String {
     let mut o = String::new();
     o.push_str("# How the game went\n\n");
     o.push_str(&format!("- Log: `{}`\n", log.file_name().and_then(|n| n.to_str()).unwrap_or("")));
-    o.push_str(&format!("- Played: {} min {} s, exit code {code}\n", seconds / 60, seconds % 60));
+    let exit = match r.exit {
+        Some(n) => format!("exit code {n}"),
+        None => format!("the engine's exit code not in the log (stopped from the launcher, or never started; the start script's own: {code})"),
+    };
+    o.push_str(&format!("- Played: {} min {} s, {exit}\n", seconds / 60, seconds % 60));
+    if let Some((cause, helps)) = &r.known {
+        o.push_str(&format!("- Known cause: {cause}\n- What helps: {helps}\n"));
+    }
+    if let Some(at) = &r.fault {
+        o.push_str(&format!("- Crashed at: `{at}`\n"));
+    }
     o.push_str("\n## Switches on\n\n");
     if r.switches.is_empty() {
         o.push_str(if r.lab.is_empty() {
@@ -491,16 +730,35 @@ pub(crate) fn markdown(r: &Report, log: &Path, seconds: u64, code: i32) -> Strin
     o.push_str(&format!("- In play (the world drawn; loads, menus and the map left out): {}\n", r.play_text()));
     o.push_str(&format!("- Frame rate in play, average: {mean}\n"));
     o.push_str(&format!("- Frame rate in play, lowest 5 s: {low}\n"));
-    o.push_str(&format!("- Stutters in play (worst 99th percentile / longest frame): {}\n", r.stutter_text()));
+    let of = if r.told.is_some() { "" } else { " (worst 99th percentile / longest frame)" };
+    o.push_str(&format!("- Stutters in play{of}: {}\n", r.stutter_text()));
     o.push_str(&format!("- Errors in the log: {}; lines saying the game broke: {}\n", r.errors, r.broke));
+    let card = r.card_out.map_or_else(|| "not said by the log".to_owned(), |n| format!("{n} times"));
+    o.push_str(&format!("- Memory that ran out: the PC's {} times, the card's {card}\n", r.ram_out));
+    if !r.f10.is_empty() {
+        o.push_str("\n## Changed from F10\n\n");
+        for c in &r.f10 {
+            o.push_str(&format!("- `{}`: {} -> {}\n", c.name, if c.from.is_empty() { "?" } else { &c.from }, c.to));
+        }
+    }
+    if !r.mods.is_empty() {
+        o.push_str("\n## Mods\n\n");
+        for m in &r.mods {
+            o.push_str(&format!("- {}: {}\n", m.name, if m.ok { "loaded" } else { &m.error }));
+        }
+    }
     o
 }
 
 /// The report as a JSON object for the page: each figure as the text to show.
 pub(crate) fn json(r: &Report, file: &Path) -> String {
     let (mean, low) = r.fps_text();
+    let f10 = r.f10.iter().map(|c| {
+        format!(r#"{{"name":{},"from":{},"to":{}}}"#, crate::json_str(&c.name), crate::json_str(&c.from), crate::json_str(&c.to))
+    });
+    let mods = r.mods.iter().map(|m| format!(r#"{{"name":{},"ok":{},"error":{}}}"#, crate::json_str(&m.name), m.ok, crate::json_str(&m.error)));
     format!(
-        r#"{{"switches":[{}],"lab":[{}],"menu":{},"fps":{},"low":{},"stutter":{},"errors":{},"broke":{},"file":{},"series":[{}],"longest":{},"noRt":{},"play":{},"fpsMean":{},"busy":{},"playS":{:.0}}}"#,
+        r#"{{"switches":[{}],"lab":[{}],"menu":{},"fps":{},"low":{},"stutter":{},"errors":{},"broke":{},"file":{},"series":[{}],"longest":{},"low1":{},"noRt":{},"exit":{},"f10":[{}],"mods":[{}],"memory":{{"ram":{},"card":{}}},"play":{},"fpsMean":{},"busy":{},"playS":{:.0}}}"#,
         r.switches.iter().map(|s| crate::json_str(s)).collect::<Vec<_>>().join(","),
         r.lab.iter().map(|s| crate::json_str(s)).collect::<Vec<_>>().join(","),
         crate::json_str(&r.menu_text()),
@@ -512,7 +770,13 @@ pub(crate) fn json(r: &Report, file: &Path) -> String {
         crate::json_str(&file.to_string_lossy()),
         series(r).iter().map(|v| format!("{v:.1}")).collect::<Vec<_>>().join(","),
         r.stutter.map_or("null".to_owned(), |(_, l)| format!("{l:.0}")),
+        r.told.map_or("null".to_owned(), |t| format!("{:.0}", t.low1)),
         r.no_rt,
+        r.exit.map_or("null".to_owned(), |n| n.to_string()),
+        f10.collect::<Vec<_>>().join(","),
+        mods.collect::<Vec<_>>().join(","),
+        r.ram_out,
+        r.card_out.map_or("null".to_owned(), |n| n.to_string()),
         crate::json_str(&r.play_text()),
         if r.told_apart { r.mean_fps().map_or("null".to_owned(), |f| format!("{f:.1}")) } else { "null".to_owned() },
         r.busy_median().map_or("null".to_owned(), |b| format!("{b:.0}")),
@@ -705,6 +969,32 @@ mod tests {
         assert!(json(&r, Path::new("x.md")).contains(r#""fpsMean":32.6,"busy":70,"playS":40}"#), "{}", json(&r, Path::new("x.md")));
     }
 
+    /// The engine's own telling wins over the stretches' draws: a stretch that is part map gives its
+    /// play alone, one with less than two seconds of play no point of the line.
+    #[test]
+    fn takes_the_engines_own_telling_of_the_play() {
+        let mut log = String::from("2026-12-12T00:09:58.000000Z  INFO hle_gpu::pipeline::make: pipelines: every queued one is made\n");
+        let told = |now: &str, so_far: &str| {
+            format!("2026-12-12T00:10:00.000000Z  INFO hle_gpu::host: in play: {now}; so far {so_far} (menus, the map and loads left out)\n")
+        };
+        log.push_str(&stretch(0, 120.0, 14, 9.0));
+        log.push_str(&told("200 frames in 5.000 s, longest 40.0 ms", "200 frames in 5.000 s, 40.0 fps, 1% low 26.0 fps, 0.1% low 25.0 fps, longest 40.0 ms"));
+        log.push_str(&stretch(5, 40.0, 7000, 40.0));
+        log.push_str(&told("90 frames in 3.000 s, longest 50.0 ms", "290 frames in 8.000 s, 36.2 fps, 1% low 24.0 fps, 0.1% low 20.0 fps, longest 50.0 ms"));
+        log.push_str(&stretch(10, 66.0, 3900, 300.0));
+        log.push_str(&told("30 frames in 1.000 s, longest 40.0 ms", "320 frames in 9.000 s, 35.6 fps, 1% low 23.9 fps, 0.1% low 20.0 fps, longest 50.0 ms"));
+        log.push_str(&stretch(15, 95.0, 1500, 900.0));
+        let r = from_lines(lines(&log));
+        assert_eq!(r.told, Some(Told { secs: 9.0, fps: 35.6, low1: 23.9, low01: 20.0, longest: 50.0 }));
+        assert_eq!(r.fps, [40.0, 30.0]);
+        assert_eq!((r.mean_fps(), r.play_s, r.left_out_s), (Some(35.6), 9.0, 11.0));
+        assert_eq!(r.play_text(), "9 s in play; 11 s of loads and menus left out");
+        assert_eq!(r.stutter_text(), "1% low 24 fps, 0.1% low 20 fps, longest frame 50 ms");
+        let md = markdown(&r, Path::new("run-1.log"), 60, 0);
+        assert!(md.contains("- Stutters in play: 1% low 24 fps"), "{md}");
+        assert!(json(&r, Path::new("x.md")).contains(r#""longest":50,"low1":24,"#));
+    }
+
     #[test]
     fn a_change_in_the_f10_menu_is_a_menu() {
         let mut log = String::from("2026-12-12T00:09:58.000000Z  INFO hle_gpu::pipeline::make: pipelines: every queued one is made\n");
@@ -719,6 +1009,83 @@ mod tests {
         // The change's stretch, and the 5 s on each side of it (the menu open, the picture made again).
         assert_eq!(r.fps, [30.0, 31.0, 34.0, 35.0]);
         assert_eq!(r.stutter, Some((25.0, 50.0)));
+    }
+
+    /// The engine's exit code is in the script's last line: the script's own is 0 however it went.
+    #[test]
+    fn reads_the_engines_exit_code_and_why_it_ended() {
+        let log = "2026-12-10T10:00:00.000Z  INFO hle: started\n\
+                   hle: first-chance exception 0xc0000005 at hle-image-b99f876b74d4a77f.dll+0x1 (write 0x0: nothing mapped there)\n\
+                   hle: unhandled exception 0xc0000005 at hle-image-b99f876b74d4a77f.dll+0x2215c35 (write 0x0: nothing mapped there)\n\
+                   \x20 known cause: the title's 30-second watchdog ended the run\n\
+                   \x20 what helps: start again (docs/troubleshooting-and-crashes.md, +0x2215c35)\n\n\
+                   Ended after 00:00:34, the last program's exit code -1073741819.\n";
+        let r = from_lines(lines(log));
+        assert_eq!(r.exit, Some(-1_073_741_819));
+        assert_eq!(r.fault.as_deref(), Some("hle-image-b99f876b74d4a77f.dll+0x2215c35"));
+        let (cause, helps) = r.known.clone().unwrap();
+        assert!(cause.starts_with("the title's 30-second watchdog") && helps.starts_with("start again"), "{cause} / {helps}");
+        assert!(!r.card_lost && r.refused.is_none());
+        assert!(markdown(&r, Path::new("run-1.log"), 34, 0).contains("0 min 34 s, exit code -1073741819\n"));
+        assert!(json(&r, Path::new("x.md")).contains(r#""exit":-1073741819,"f10":[],"mods":[],"memory":{"ram":0,"card":null},"#));
+        // Stopped from the launcher: no last line, no code made up.
+        let r = from_lines(lines("2026-12-10T10:00:00.000Z  INFO hle: started\n"));
+        assert_eq!(r.exit, None);
+        assert!(markdown(&r, Path::new("run-1.log"), 34, 1).contains("not in the log"));
+        let lost = "hle: host GPU failure: a host command list did not reset\nEnded after 00:07:59, the last program's exit code -2005270523.\n";
+        let r = from_lines(lines(lost));
+        assert!(r.card_lost && r.exit == Some(-2_005_270_523));
+    }
+
+    #[test]
+    fn reads_what_was_changed_from_f10() {
+        let log = "settings       menu: taa title (2) -> 0, at once, by the title's frame reset; written to C:\\x\\settings.ini\n\
+                   settings       menu: taa 0 -> 1, at once, by the title's frame reset; written to C:\\x\\settings.ini\n\
+                   settings       menu: upscaler_mode ultra quality -> quality, at the title's frame reset; written to C:\\x\\settings.ini\n\
+                   settings       menu: shadow_grass_shadows high -> low, at once; written to x\n\
+                   settings       menu: shadow_grass_shadows low -> high, at once; written to x\n\
+                   settings       menu: display_mode -> borderless at the next start\n\
+                   settings       menu: skip_movies at the next start -> all\n\
+                   settings       menu: panel_shown -> medium\n\
+                   settings       menu: controls.ini not written (denied)\n";
+        let of = |n: &str, f: &str, t: &str| Changed { name: n.into(), from: f.into(), to: t.into() };
+        assert_eq!(
+            from_lines(lines(log)).f10,
+            [of("taa", "default", "1"), of("upscaler_mode", "ultra quality", "quality"), of("display_mode", "", "borderless"), of("skip_movies", "", "all")]
+        );
+    }
+
+    #[test]
+    fn reads_how_the_mods_went() {
+        let log = "Mod trainer loaded (C:\\x\\mods\\trainer.asi).\n\
+                   Mod old one did not load (Windows error 126): running without it.\n\
+                   Mod odd did not load (Windows error 9999): running without it.\n\
+                   Mod host: left to dinput8.dll, which loads the .asi files beside it.\n";
+        let m = from_lines(lines(log)).mods;
+        assert_eq!(m.iter().map(|m| (m.name.as_str(), m.ok)).collect::<Vec<_>>(), [("trainer", true), ("old one", false), ("odd", false)]);
+        assert!(m[0].error.is_empty() && m[1].error.starts_with("A file it needs is missing") && m[2].error == "Windows error 9999.");
+    }
+
+    #[test]
+    fn counts_the_memory_that_ran_out() {
+        let index = |n: u32| format!("2026-12-10T10:00:00.000Z  INFO hle_gpu::host: textures picked by index, since the start: passes cut by a host-RAM cap {n} critical, 9 soft (x)\n");
+        let card = |n: u32| {
+            format!("2026-12-10T10:00:00.000Z  INFO hle_gpu::host:   card memory, the system's count: the card's own in use {n} MB of a budget of 7000 MB, the PC's shared with the card in use 361 MB of 15577 MB\n")
+        };
+        let r = from_lines(lines(&[index(0), index(3), index(3), index(4), card(6000), card(7100), card(7200), card(6900), card(7001)].concat()));
+        assert_eq!((r.ram_out, r.card_out), (2, Some(2)));
+        let r = from_lines(lines("2026-12-10T10:00:00.000Z  INFO x: made (0x8007000E)\npage file: 0x8007000E helps\n"));
+        assert_eq!((r.ram_out, r.card_out), (1, None));
+    }
+
+    /// A line that is no text does not hide the ones after it.
+    #[test]
+    fn a_broken_line_hides_nothing() {
+        let file = std::env::temp_dir().join(format!("hle-launcher-report-test-{}.log", std::process::id()));
+        fs::write(&file, b"one \xff\xfe two\r\nEnded after 00:00:01, the last program's exit code 78.\r\n").unwrap();
+        let r = read(&file).unwrap();
+        let _ = fs::remove_file(&file);
+        assert_eq!((r.lines, r.exit), (2, Some(78)));
     }
 
     #[test]

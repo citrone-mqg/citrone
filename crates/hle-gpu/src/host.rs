@@ -16863,6 +16863,9 @@ struct Meter {
     /// ([`Meter::intervals_line`]).
     presented: Option<std::time::Instant>,
     intervals: Vec<u32>,
+    /// Which frames are play ([`crate::playtime`]), and the draws at the frame before.
+    play: crate::playtime::Play,
+    drawn_before: u64,
     plots: Plots,
 }
 
@@ -16878,6 +16881,8 @@ impl Meter {
             logged: now,
             presented: None,
             intervals: Vec::new(),
+            play: crate::playtime::Play::new(),
+            drawn_before: 0,
             plots: Plots::new(),
         }
     }
@@ -16927,6 +16932,8 @@ impl Meter {
             self.intervals.push((now - before).as_micros().min(u128::from(u32::MAX)) as u32);
             let us = (now - before).as_micros() as u64;
             crate::frametimes::note(us);
+            let drawn = crate::draw::drawn();
+            self.play.frame(us.min(u64::from(u32::MAX)) as u32, drawn.wrapping_sub(std::mem::replace(&mut self.drawn_before, drawn)));
             // (The line of the frame that ends here, with the switches it had.)
             if crate::framebook::on() {
                 let totals =
@@ -17167,6 +17174,9 @@ impl Meter {
             // line, not the last second's `frames`.
             let line_frames = std::mem::take(&mut self.line_frames) as f64;
             self.intervals_line();
+            if let Some(line) = self.play.line() {
+                tracing::info!("{line}");
+            }
             crate::cpulever::line(line_frames);
             #[cfg(feature = "diagnostics")]
             crate::descriptor::makings_line();
@@ -17289,6 +17299,7 @@ impl Meter {
                 busy = busy_text(busy),
             );
             if let Some(groups) = host_if_initialized().and_then(|h| h.video_memory_groups()) {
+                crate::cardmem::remember_use(groups[0][1], groups[0][0]);
                 let line = card_memory_line(groups);
                 // Kept for the summary a crashed run ends with.
                 hle_core::runinfo::set("card memory", line.trim_start());
@@ -21508,6 +21519,17 @@ mod presenter_window_proc_tests {
     }
 }
 
+/// The window's icon, from a picture of ours, at the size this screen asks for. None is no reason to stop:
+/// the window then has Windows' plain one. It lives as long as the class, that is as the program.
+fn window_icon(size: SYSTEM_METRICS_INDEX, png: &[u8]) -> HICON {
+    // SAFETY: a PNG whole in memory for the call; Windows copies what it keeps. 0x30000 is the version of
+    // icon data the call asks for.
+    unsafe {
+        let size = GetSystemMetrics(size);
+        CreateIconFromResourceEx(png, true, 0x0003_0000, size, size, LR_DEFAULTCOLOR).unwrap_or_default()
+    }
+}
+
 fn make_window(width: u32, height: u32) -> windows::core::Result<HWND> {
     const CLASS: PCWSTR = w!("hle");
     // SAFETY: registers our class once and creates a window of it.
@@ -21519,6 +21541,8 @@ fn make_window(width: u32, height: u32) -> windows::core::Result<HWND> {
             hInstance: instance.into(),
             lpszClassName: CLASS,
             hCursor: LoadCursorW(None, IDC_ARROW)?,
+            hIcon: window_icon(SM_CXICON, include_bytes!("../../../assets/icon/citrone-48.png")),
+            hIconSm: window_icon(SM_CXSMICON, include_bytes!("../../../assets/icon/citrone-24.png")),
             ..Default::default()
         };
         RegisterClassExW(&class);

@@ -3,6 +3,25 @@
 What is new, in broad lines, newest first. The launcher's Updates shows the versions here that the copy it
 updates has not got yet. Each version is a `## ` line (date and name) with `- ` lines under it.
 
+## 2026-12-31 1.0.1 A face of its own
+
+- A new look everywhere, one palette, graphite and citron, and a logo: a lemon that drinks itself through a red straw. It is on the launcher, the game's window, the F9 panel, the F10 menu and the panel that prepares the shaders.
+- Launcher, Home: one large button that says what a click will do, and one slice of citrus that fills while the game is made ready. The first time, four steps lead you there. The gravest problem stays open with its button; the others are one click away.
+- Launcher, search: `Ctrl + F` finds any setting by a part of its name, in every page, and a second list shows only what you changed. The explanation of the row you are on stands at the side, with its default and the name the engine uses.
+- Launcher, settings: each row says what the engine really gets, and why when something holds it back (a missing file, another choice, Windows). A meter shows the most video memory the last match took, with one button that lowers one step of one row. Your presets have names, and can be exported and imported.
+- Launcher, after a crash: the cause in plain words when it is known, and the repairs beside it: mods off, shader cache emptied, or the settings of the last match that went well. Changes have a history by day, with an undo.
+- Launcher, updates: you can skip a version, and go back to the one before if it ran better. The saves are copied first.
+- Launcher, this PC: what matters first, what each fix changes from and to, and a way back for each. The caches with the size of each part, emptied one at a time or moved to another disk.
+- Launcher, library: names for the save backups, saves brought in from a zip, a switch for each mod, and the game's photos, saved to Pictures.
+- **F9** goes through three sizes with one key: the frame rate alone, one line, the full panel, then off. The full panel says what limits the frame rate, draws the last minute's frames, and warns when the video memory is nearly full. Generated frames are never added to the frame rate: "shown" is beside it.
+- **F10** opens at the left edge and leaves the game in view: hold a key to look at the picture without the panel. It works with the mouse, finds an option by name, says why a row cannot be used and which key puts it right, and shows how the frame rate changed after each choice. A risky choice goes back by itself if you do not keep it.
+- F10 also compares the picture before and after your changes, has three picture styles, sets the speed, the curve and the dead zone of a pad's sticks, and searches by halves for the option that spoils something.
+- The panel that prepares the shaders has three steps (shaders, pipelines, saving to disk), each with its count, and says so when it stands still. You choose how much it tells: "Loading details" in F10.
+- Launcher, Settings, Folders: where the game and Citrone are, in one place. Use another copy of the game, search for it again, check its files; move Citrone to another disk, copied first and then opened from there.
+- Launcher, uninstall: a Citrone installed with `Install-Citrone.cmd` can now be uninstalled, from Settings or from Windows' installed apps. Saves and settings stay, the game's files are never touched. It asks you to close the game first, and refuses while the game itself is inside its folder. The installer asks which folder to use: press **F**. (A 1.0.0 put in a folder of your choice is still removed by hand.)
+- The averages after a match leave out menus and the map: they run at about twice the speed of the game and raised every average.
+- Nothing is translated again: shaders and pipelines already made stay as they are. Settings and saves too.
+
 ## 2026-12-31 1.0.0 Citrone
 
 - The project has a name: Citrone. The game's window, the launcher, the F10 menu, Task Manager and the programs' Properties say it. The files keep their names (`hle.exe`, `hle-launcher.exe`, the `HLE_` settings), so shader caches, graphics driver profiles, saves and settings stay as they are.

@@ -362,6 +362,8 @@ mod pack {
     use std::process::{Command, Stdio};
 
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    /// Below the game's own threads: the pack may be made while it runs (Ctrl+F12).
+    const BELOW_NORMAL_PRIORITY_CLASS: u32 = 0x0000_4000;
 
     /// `dir`'s files into `zip`, by Windows' own `tar.exe` (`-a`: the format from the name). Each file is
     /// named: given the folder (`.`), tar writes `./name`, and Explorer shows such a zip as empty.
@@ -389,7 +391,7 @@ mod pack {
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
-            .creation_flags(CREATE_NO_WINDOW)
+            .creation_flags(CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS)
             .output()
             .map_err(|e| format!("tar.exe did not start: {e}"))?;
         if !out.status.success() {
@@ -398,14 +400,43 @@ mod pack {
         fs::metadata(zip).map(|m| m.len()).map_err(|e| e.to_string())
     }
 
-    /// The pack of the start that wrote `log`, as `hle-logs-<stamp>.zip` in `to` (the Desktop): its
-    /// path and size. The frame times are those written since the log was made.
-    pub fn make(to: &Path, logs: &Path, log: &Path, scrub: &Scrub, about: &str) -> Result<(PathBuf, u64), String> {
+    /// The files of the start that wrote `log`, cleaned as the pack has them, for the page to show before
+    /// they are sent: each one's name, its size, and its text cut to `most` bytes.
+    pub fn preview(logs: &Path, log: &Path, scrub: &Scrub, about: &str, most: usize) -> Result<Vec<(String, u64, String)>, String> {
+        let (stamp, frames, dir) = parts(logs, log, "preview")?;
+        let read = || -> std::io::Result<Vec<(String, u64, String)>> {
+            stage(&dir, log, &frames, &stamp, scrub, LOG_CAP, about)?;
+            let mut out = Vec::new();
+            for f in fs::read_dir(&dir)?.flatten() {
+                let bytes = fs::read(f.path())?;
+                out.push((f.file_name().to_string_lossy().into_owned(), bytes.len() as u64, capped(&bytes, most)));
+            }
+            Ok(out)
+        };
+        let result = read().map_err(|e| format!("The log could not be read: {e}"));
+        let _ = fs::remove_dir_all(&dir);
+        // The note first, then the report, then the log and the long tables.
+        let rank = |n: &str| ["about", "report-", "run-"].iter().position(|p| n.starts_with(p)).unwrap_or(3);
+        result.map(|mut v| {
+            v.sort_by(|a, b| rank(&a.0).cmp(&rank(&b.0)).then_with(|| a.0.cmp(&b.0)));
+            v
+        })
+    }
+
+    /// The start's stamp, its files with a line a frame, and a folder of this program's to stage them in.
+    fn parts(logs: &Path, log: &Path, what: &str) -> Result<(String, Vec<PathBuf>, PathBuf), String> {
         let stamp = run_stamp(log).ok_or_else(|| "No start of the game to pack yet.".to_string())?;
         let began = fs::metadata(log).and_then(|m| m.created()).unwrap_or(SystemTime::UNIX_EPOCH);
-        let frames = frame_files(logs, began);
-        let stage_dir = std::env::temp_dir().join(format!("hle-launcher-pack-{}-{stamp}", std::process::id()));
-        let zip = to.join(format!("hle-logs-{stamp}.zip"));
+        let dir = std::env::temp_dir().join(format!("hle-launcher-{what}-{}-{stamp}", std::process::id()));
+        Ok((stamp, frame_files(logs, began), dir))
+    }
+
+    /// The pack of the start that wrote `log`, as `hle-logs-<stamp>.zip` in `to` (the Desktop): its
+    /// path and size. The frame times are those written since the log was made. `mark` goes in the
+    /// name after the stamp: a pack made while the game runs does not take the place of another.
+    pub fn make(to: &Path, logs: &Path, log: &Path, scrub: &Scrub, about: &str, mark: &str) -> Result<(PathBuf, u64), String> {
+        let (stamp, frames, stage_dir) = parts(logs, log, "pack")?;
+        let zip = to.join(format!("hle-logs-{stamp}{mark}.zip"));
         let mut cap = LOG_CAP;
         let result = loop {
             if let Err(e) = stage(&stage_dir, log, &frames, &stamp, scrub, cap, about) {
@@ -427,7 +458,7 @@ mod pack {
 }
 
 #[cfg(windows)]
-pub use pack::make;
+pub use pack::{make, preview};
 
 #[cfg(test)]
 mod tests {
@@ -496,8 +527,25 @@ mod tests {
         for f in ["frametimes-20261213-025253.txt", "frame-book-20261213-025253.txt", "card-book-20261213-025253.txt", "other.txt"] {
             fs::write(dir.join(f), "1\n").unwrap();
         }
-        let (zip, size) = make(&dir, &dir, &log, &Scrub::default(), "about").unwrap();
+        let (zip, size) = make(&dir, &dir, &log, &Scrub::default(), "about", "").unwrap();
         let bytes = fs::read(&zip).unwrap();
+        let (marked, _) = make(&dir, &dir, &log, &Scrub::default(), "about", "-031500").unwrap();
+        assert_eq!(marked.file_name().unwrap(), "hle-logs-20261213-025253-031500.zip");
+        // What the page shows is what is packed: the same files, cleaned the same way, each cut for the eye.
+        let scrub = Scrub::new(Vec::new(), vec![("line".into(), "<word>".into())]);
+        let shown = preview(&dir, &log, &scrub, "about", 400).unwrap();
+        assert_eq!(
+            shown.iter().map(|f| f.0.as_str()).collect::<Vec<_>>(),
+            [
+                "about.txt",
+                "report-20261213-025253.md",
+                "run-20261213-025253.log",
+                "card-book-20261213-025253.txt",
+                "frame-book-20261213-025253.txt",
+                "frametimes-20261213-025253.txt"
+            ]
+        );
+        assert_eq!((shown[2].1, shown[2].2.as_str()), (9, "a <word>\n"));
         let _ = fs::remove_dir_all(&dir);
         assert_eq!(size, bytes.len() as u64);
         let mut names = names_in(&bytes);

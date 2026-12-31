@@ -6,17 +6,25 @@
 <title>Citrone</title>
 <style>
 :root{
-  --bg:#15101C;--side:#0F0B15;--sideline:#2C2238;--card:#1D1726;--cardline:#352A42;--rowline:#2B2236;
-  --text:#FFF6F2;--mute:#C2B3C9;--mute2:#D3C5D8;--soft:#EEE1EA;--well:#120E19;--wellline:#46394F;
-  --accent:#F36A78;--ok:#4FDDA0;--warn:#FFB458;--bad:#FF4D5E;--picked:#FFF1EC;--pickedtext:#0F0B15;
-  --disp:'Bahnschrift SemiCondensed',Bahnschrift,'Segoe UI',sans-serif;
+  /* The colours of crates/hle-core/src/palette.rs, the same names and values (tests/palette.test.mjs
+     compares them, and lets no other colour be written anywhere in ui/). */
+  --ground:#14171A;--deep:#0D1012;--card:#1C2024;--raised:#272D33;--line:#2E353C;--edge:#747F8A;
+  --text:#F7F7F0;--soft:#D9DCD3;--mute:#A9AFA6;
+  --accent:#F3DF3F;--accent-lit:#FFF070;--zest:#E9B80E;--on-accent:#14171A;
+  --ok:#8CCB4A;--warn:#FF9A4A;--bad:#FF6B6B;--ice:#6CC4E8;--violet:#B494FF;--mint:#5ED6A0;
+  --kind-1:#B89A00;--kind-2:#3987E5;--kind-3:#D55181;--kind-4:#4F9A2E;
+  /* Laid on a card: the ground and the edge of what is well, to look at, wrong, or chosen. */
+  --ok-tint:color-mix(in srgb,var(--ok) 13%,var(--card));--ok-line:color-mix(in srgb,var(--ok) 38%,var(--card));
+  --warn-tint:color-mix(in srgb,var(--warn) 13%,var(--card));--warn-line:color-mix(in srgb,var(--warn) 42%,var(--card));
+  --bad-tint:color-mix(in srgb,var(--bad) 13%,var(--card));--bad-line:color-mix(in srgb,var(--bad) 45%,var(--card));
+  --accent-tint:color-mix(in srgb,var(--accent) 11%,var(--card));--accent-line:color-mix(in srgb,var(--accent) 45%,var(--card));
+  --shade:color-mix(in srgb,var(--deep) 78%,transparent);
+  /* What the page's rules call them by. */
+  --bg:var(--ground);--side:var(--deep);--sideline:var(--line);--cardline:var(--line);--rowline:var(--line);
+  --mute2:var(--mute);--well:var(--deep);--wellline:var(--line);--picked:var(--accent);--pickedtext:var(--on-accent);
+  --warm:var(--accent);--head:var(--text);
+  --disp:'Bahnschrift SemiCondensed',Bahnschrift,'Segoe UI Variable Display','Segoe UI',sans-serif;
   --mono:Consolas,'Cascadia Mono',monospace;
-  /* The palette: deep violet to warm yellow. Not every colour everywhere: the ground is violet, the
-     accent coral, the buttons and Play coral to yellow, the hero violet into the warm tones; gradients stay soft. */
-  --p-violet:#3B146B;--p-purple:#7B208F;--p-magenta:#C9349B;--p-pinkcoral:#F36A78;--p-coral:#F87572;--p-orange:#FF9B55;--p-yellow:#FFB458;
-  --warm:linear-gradient(100deg,#F36A78 0%,#F87572 55%,#FF9B55 100%);
-  --play:linear-gradient(100deg,#F36A78 0%,#F87572 35%,#FF9B55 72%,#FFB458 100%);
-  --head:#FFD9C2;
 }
 *{box-sizing:border-box}
 html,body{margin:0;height:100%;overflow:hidden;background:var(--bg);color:var(--text);
@@ -27,14 +35,14 @@ button:disabled{cursor:default}
 :focus{outline:none}
 :focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 ::-webkit-scrollbar{width:10px;height:10px}
-::-webkit-scrollbar-thumb{background:#382C44;border-radius:5px;border:2px solid var(--bg)}
-::-webkit-scrollbar-thumb:hover{background:#4E4058}
+::-webkit-scrollbar-thumb{background:var(--edge);border-radius:5px;border:2px solid var(--bg)}
+::-webkit-scrollbar-thumb:hover{background:var(--edge)}
 ::-webkit-scrollbar-track,::-webkit-scrollbar-corner{background:transparent}
 .disp{font-family:var(--disp);font-stretch:semi-condensed;text-transform:uppercase;letter-spacing:.03em}
 .ico{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;flex:none}
 .lbl{font-size:11px;font-weight:600;letter-spacing:.12em;text-transform:uppercase;color:var(--mute)}
 .note{font-size:12px;line-height:16px;color:var(--mute)}
-.card{background:linear-gradient(180deg,rgba(255,255,255,.028),rgba(255,255,255,0) 60%),var(--card);border:1px solid var(--cardline);border-radius:14px}
+.card{background:var(--card);border:1px solid var(--cardline);border-radius:14px}
 .dot{width:8px;height:8px;border-radius:4px;flex:none;display:inline-block}
 
 #app{display:flex;height:100%}
@@ -42,42 +50,28 @@ nav{width:84px;flex:none;background:var(--side);border-right:1px solid var(--sid
   align-items:center;gap:3px;padding:10px 0 8px;overflow:hidden}
 .nav{width:70px;height:48px;border-radius:12px;display:flex;flex-direction:column;align-items:center;justify-content:center;
   gap:4px;font-size:11px;font-weight:500;color:var(--mute);text-align:center}
-.nav:hover{color:var(--text);background:#231C2D}
-.nav.on{background:linear-gradient(160deg,rgba(243,106,120,.26),rgba(255,155,85,.18));color:#FFB27E;box-shadow:inset 0 0 0 1px rgba(255,155,85,.45)}
+.nav:hover{color:var(--text);background:var(--raised)}
 .nav{position:relative}
 .navbadge{position:absolute;top:5px;right:17px;width:9px;height:9px;border-radius:5px;background:var(--accent);box-shadow:0 0 0 2px var(--side)}
 .navsep{width:44px;height:1px;background:var(--cardline);margin:5px 0 1px}
 .navsep.foot{margin-top:auto}.navsep.foot~.expert{margin-top:0}
-.navhead{font-size:10px;font-weight:600;letter-spacing:.14em;color:#A898B0;margin-bottom:2px}
+.navhead{font-size:10px;font-weight:600;letter-spacing:.14em;color:var(--mute);margin-bottom:2px}
 .expert{margin-top:auto;display:flex;flex-direction:column;align-items:center;gap:6px;font-size:11px;font-weight:500;color:var(--mute2);padding:6px 4px}
 .expert:hover{color:var(--text)}
-.sw{width:40px;height:22px;border-radius:11px;position:relative;flex:none;display:inline-block;background:#46394F;transition:background .12s}
-.sw i{position:absolute;top:3px;left:3px;width:16px;height:16px;border-radius:8px;background:#fff;transition:left .12s}
-.sw.on{background:var(--warm)}.sw.on i{left:21px}
-.version{font-size:10px;color:#958AA0;margin-top:2px}
+.sw{width:40px;height:22px;border-radius:11px;position:relative;flex:none;display:inline-block;background:var(--line);transition:background .12s}
+.sw i{position:absolute;top:3px;left:3px;width:16px;height:16px;border-radius:8px;background:var(--text);transition:left .12s}
+.version{font-size:10px;color:var(--mute);margin-top:2px}
 
-main{flex:1;min-width:0;height:100%;position:relative;background:radial-gradient(70% 55% at 100% 0%,rgba(255,155,85,.09),rgba(255,155,85,0) 70%),radial-gradient(60% 55% at 0% 100%,rgba(123,32,143,.12),rgba(123,32,143,0) 70%)}
+main{flex:1;min-width:0;height:100%;position:relative;background:var(--ground)}
 
 /* Home */
-.home{height:100%;padding:12px 20px 12px;display:flex;flex-direction:column;gap:10px}
-.hero{position:relative;height:108px;flex:none;border-radius:16px;background:linear-gradient(110deg,#2A1150 0%,#3B146B 30%,#7B208F 52%,#C9349B 72%,#F36A78 88%,#FF9B55 100%);border:1px solid var(--cardline);overflow:hidden}
-.hero svg.bands{position:absolute;right:0;top:0;width:560px;height:100%}
-.herotext{position:relative;padding:12px 22px;display:flex;flex-direction:column;gap:4px;max-width:640px}
-.eyebrow{display:flex;align-items:center;gap:8px;font-size:11px;font-weight:600;letter-spacing:.16em}
-.eyebrow .checking{color:var(--mute);letter-spacing:.08em;font-weight:500}
-.hero h1{margin:0;font-size:30px;line-height:32px;font-weight:700}
-.pcline{font-size:12.5px;color:var(--mute2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.hero .pcline{color:rgba(255,246,242,.9);text-shadow:0 1px 2px rgba(0,0,0,.35)}
-.pclink{background:none;border:0;padding:0;font:inherit;color:inherit;cursor:pointer;text-align:left;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.pclink:hover{text-decoration:underline}
 .pcgrid{display:grid;grid-template-columns:110px 1fr auto;gap:8px 14px;align-items:center;margin-top:8px}
 .pcgrid .k{color:var(--mute)}
 .pcgrid .sub{color:var(--mute)}
 .tierpill{font-size:11.5px;font-weight:700;border-radius:999px;padding:2px 9px;color:var(--pickedtext)}
 .tier-high{background:var(--ok)}.tier-mid{background:var(--mute2)}.tier-low{background:var(--warn)}
-.chips{display:flex;gap:6px;flex-wrap:nowrap;overflow:hidden}
-.chip{display:inline-flex;align-items:center;gap:6px;height:22px;padding:0 10px;border-radius:999px;background:#272031;
-  border:1px solid #46394F;font-size:12px;color:var(--soft);white-space:nowrap}
+.chip{display:inline-flex;align-items:center;gap:6px;height:22px;padding:0 10px;border-radius:999px;background:var(--raised);
+  border:1px solid var(--line);font-size:12px;color:var(--soft);white-space:nowrap}
 .chip .dot{width:7px;height:7px}
 .mid{flex:1;min-height:0;display:flex;gap:10px}
 .col{min-width:0;min-height:0;display:flex;flex-direction:column;gap:10px}
@@ -87,16 +81,10 @@ main{flex:1;min-width:0;height:100%;position:relative;background:radial-gradient
 .cardhead{display:flex;align-items:baseline;justify-content:space-between;gap:12px}
 .cardhead h2{margin:0;font-size:18px;font-weight:600;letter-spacing:.08em;color:var(--head)}
 .summary{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
-.sum{display:flex;flex-direction:column;gap:4px;padding:7px 9px;border-radius:10px;background:#18131F;border:1px solid var(--rowline);min-width:0}
-.sum:hover{border-color:#5A4A63}
-.sum select{height:30px;min-width:0;width:100%;font-size:12.5px;padding:0 24px 0 8px;background-position:right 7px center}
+.sum{display:flex;flex-direction:column;gap:4px;padding:7px 9px;border-radius:10px;background:var(--deep);border:1px solid var(--rowline);min-width:0}
+.sum:hover{border-color:var(--edge)}
+.sum select{height:30px;min-width:0;width:100%;font-size:12.5px;padding:0 24px 0 8px;background-position:right 13px center,right 8px center}
 .sum .v{font-size:14px;font-weight:500;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.attention{flex:1 1 0;min-height:64px;padding:10px 14px;display:flex;flex-direction:column;gap:8px;border-color:#6A4A22}
-.attention.bad{border-color:#5E2430}
-.attention .list{flex:1;min-height:0;overflow:auto;display:flex;flex-direction:column;gap:8px;padding-right:4px}
-.warnrow{display:flex;align-items:flex-start;gap:10px}
-.warnrow .dot{margin-top:5px}
-.warnrow .t{flex:1;min-width:0;font-size:12.5px;line-height:17px;color:var(--soft)}
 /* Home's Status list: one row a thing that can need you, its action right there; the rows that are fine folded */
 .status{flex:1 1 0;min-height:96px;padding:10px 14px;display:flex;flex-direction:column;gap:2px}
 .status .head{display:flex;align-items:baseline;gap:10px;padding-bottom:4px}
@@ -111,33 +99,30 @@ main{flex:1;min-width:0;height:100%;position:relative;background:radial-gradient
 .strow .acts{display:flex;gap:6px;flex:none}
 .stextra{padding:0 0 8px 17px}
 .stfine{width:100%;flex:none;margin-top:6px;display:flex;align-items:center;gap:10px;min-height:38px;padding:0 12px;border-radius:10px;
-  background:rgba(79,221,160,.07);border:1px solid #1E4A3E;color:var(--soft);text-align:left}
-.stfine:hover{background:rgba(79,221,160,.13);border-color:#2A6A58}
-.stfine .ok{width:22px;height:22px;border-radius:11px;background:#15302A;color:var(--ok);display:flex;align-items:center;justify-content:center;flex:none}
+  background:var(--ok-tint);border:1px solid var(--ok-line);color:var(--soft);text-align:left}
+.stfine:hover{background:var(--ok-tint);border-color:var(--ok-line)}
+.stfine .ok{width:22px;height:22px;border-radius:11px;background:var(--ok-tint);color:var(--ok);display:flex;align-items:center;justify-content:center;flex:none}
 .stfine .ok .ico{width:14px;height:14px;stroke-width:2.4}
 .stfine .n{font-size:12.5px;font-weight:600;color:var(--ok);flex:none}
 .stfine .what{flex:1;min-width:0;font-size:12px;color:var(--mute);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .stfine .sh{flex:none;display:flex;align-items:center;gap:4px;font-size:12px;font-weight:600;color:var(--text)}
 .stfine .sh .ico{width:16px;height:16px}
-.stfinelist{margin-top:6px;border:1px solid #1E4A3E;border-radius:10px;padding:0 10px;background:rgba(79,221,160,.03)}
+.stfinelist{margin-top:6px;border:1px solid var(--ok-line);border-radius:10px;padding:0 10px;background:transparent}
 .stfinelist .strow:first-child{border-top:0}
-.act{height:28px;padding:0 10px;border-radius:8px;border:1px solid #4A3D55;display:inline-flex;align-items:center;gap:6px;
+.act{height:28px;padding:0 10px;border-radius:8px;border:1px solid var(--edge);display:inline-flex;align-items:center;gap:6px;
   font-size:12px;font-weight:600;color:var(--soft);flex:none;white-space:nowrap}
 .act .ico{width:15px;height:15px}
-.act:hover:not(:disabled){background:#272031;color:var(--text)}
-.act.go{background:var(--warm);border-color:transparent;color:#23091A}
-.act.go:hover:not(:disabled){filter:brightness(1.08);background:var(--warm);color:#23091A}
+.act:hover:not(:disabled){background:var(--raised);color:var(--text)}
+.act.go{background:var(--warm);border-color:transparent;color:var(--on-accent)}
+.act.go:hover:not(:disabled){filter:brightness(1.08);background:var(--warm);color:var(--on-accent)}
 .act.only{width:30px;padding:0;justify-content:center}
 .act:disabled{opacity:.45}
 /* What's new: on Home after an update, and the Version tab's versions */
-.news{flex:none;padding:10px 14px;display:flex;flex-direction:column;gap:6px;border-color:#8A4A3A;background:linear-gradient(180deg,rgba(255,155,85,.10),rgba(255,155,85,0) 70%),var(--card)}
-.news ul{margin:0;padding-left:18px;font-size:12px;line-height:16px;color:var(--soft)}
-.news li{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;margin-bottom:3px}
 .vgroup{font-size:11px;font-weight:700;letter-spacing:.1em;text-transform:uppercase;margin:6px 0 2px}
 .vrow{position:relative;margin-left:16px;border:1px solid var(--cardline);border-radius:10px;background:var(--well)}
 .vrow+.vrow{margin-top:6px}
-.vrow.open{border-color:#5A4A63}
-.vrow::before{content:'';position:absolute;left:-14px;top:15px;width:8px;height:8px;border-radius:4px;background:#5A4A63}
+.vrow.open{border-color:var(--cardline)}
+.vrow::before{content:'';position:absolute;left:-14px;top:15px;width:8px;height:8px;border-radius:4px;background:var(--edge)}
 .vrow.new::before{background:var(--accent)}.vrow.mine::before{background:var(--ok)}
 .vrow>button{width:100%;min-height:38px;display:flex;align-items:center;gap:10px;padding:0 12px;color:var(--text)}
 .vrow .vn{font-weight:600;flex:none;max-width:60%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -154,55 +139,40 @@ main{flex:1;min-width:0;height:100%;position:relative;background:radial-gradient
 .advice .it{display:flex;gap:10px;align-items:flex-start;border-top:1px solid var(--rowline);padding-top:6px}
 .advice .it .w{flex:1;min-width:0}
 .advice .it .v{flex:none;font-weight:700;font-size:12px;color:var(--ok);white-space:nowrap}
-.tag.advice{color:var(--ok);border-color:#1E4A3E}
-.ghost{height:30px;padding:0 12px;border-radius:9px;border:1px solid #4A3D55;font-size:12px;font-weight:500;color:var(--soft);
+.tag.advice{color:var(--ok);border-color:var(--ok-line)}
+.ghost{height:30px;padding:0 12px;border-radius:9px;border:1px solid var(--edge);font-size:12px;font-weight:500;color:var(--soft);
   flex:none;text-align:center;white-space:nowrap}
-.ghost:hover:not(:disabled){background:#272031;color:var(--text)}
+.ghost:hover:not(:disabled){background:var(--raised);color:var(--text)}
 .ghost:disabled{opacity:.45}
 .ghost.small{height:26px;padding:0 10px;font-size:11.5px}
-.tile{padding:10px 14px;display:flex;align-items:center;gap:12px}
 .round{width:34px;height:34px;border-radius:17px;display:flex;align-items:center;justify-content:center;flex:none}
-.tile .body{flex:1;min-width:0}
-.tile .title{font-size:14px;font-weight:600}
-.linkish:hover{color:var(--accent)}
-.bar{height:6px;border-radius:3px;background:#352A42;overflow:hidden;margin-top:7px;position:relative}
-.bar i{position:absolute;left:0;top:0;bottom:0;background:linear-gradient(90deg,var(--p-pinkcoral),var(--p-yellow));border-radius:3px}
-.bar.busy i{width:30%;animation:slide 1.4s ease-in-out infinite}
-@keyframes slide{0%{left:-30%}100%{left:100%}}
 .talk{font-size:12px;line-height:16px;color:var(--soft);display:flex;gap:10px}
 .talk .l{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.changes{height:210px;overflow:auto;background:var(--well);border:1px solid var(--cardline);border-radius:9px;padding:8px 12px;font-size:12px;line-height:17px;color:var(--soft)}
-.changes .vh{font-weight:600;color:var(--text);margin:6px 0 2px}.changes .vh:first-child{margin-top:0}
-.changes ul{margin:0;padding-left:18px}
-.lastcard{flex:1;min-height:0;padding:14px 16px;display:flex;flex-direction:column;gap:10px}
 .report{display:flex;flex-direction:column;gap:10px;min-height:0;overflow:auto}
 .profiles{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px}
-.profiles button{display:flex;flex-direction:column;align-items:flex-start;gap:1px;padding:7px 10px;border-radius:10px;border:1px solid var(--cardline);background:#231C2D;text-align:left}
+.profiles button{display:flex;flex-direction:column;align-items:flex-start;gap:1px;padding:7px 10px;border-radius:10px;border:1px solid var(--cardline);background:var(--raised);text-align:left}
 .profiles button b{font-size:13px;color:var(--text)}
 .profiles button span{font-size:11px;color:var(--mute)}
-.profiles button.on{border-color:var(--p-orange);background:linear-gradient(160deg,rgba(243,106,120,.18),rgba(255,155,85,.10))}
-.profiles button:hover{border-color:#5A4A63}
+.profiles button.on{border-color:var(--accent);background:var(--accent-tint)}
+.profiles button:hover{border-color:var(--edge)}
 .profiles.presets{grid-template-columns:repeat(4,minmax(0,1fr))}
 .profiles.presets button{min-width:0}
 .profiles.presets button b,.profiles.presets button span{max-width:100%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.newsline{display:flex;align-items:center;gap:8px;padding:8px 10px;flex:none}
-.newsline .newtag{background:var(--accent);color:var(--pickedtext);border-radius:999px;padding:1px 8px;font-size:10.5px;font-weight:700;text-transform:uppercase;letter-spacing:.04em}
-.newsline .newsname{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:12.5px}
 .profiles button:disabled{opacity:.6;cursor:default}
 .proppill{display:inline-flex;align-items:center;gap:6px;height:26px;padding:0 11px;border-radius:999px;border:1px solid var(--cardline);background:transparent;color:var(--mute2);font-size:12px;font-weight:600}
 .proppill svg{width:15px;height:15px}
-.proppill.fresh{border-color:var(--warn);background:rgba(255,180,88,.14);color:var(--text)}
+.proppill.fresh{border-color:var(--warn);background:var(--warn-tint);color:var(--text)}
 .proppill.fresh svg{stroke:var(--warn)}
 .proppanel{display:flex;flex-direction:column;gap:8px;padding:10px 12px;border-radius:10px;background:var(--well);border:1px solid var(--wellline)}
 .proprow{display:grid;grid-template-columns:150px 1fr;gap:10px;align-items:start}
 .proprow .mono{font-family:var(--mono);font-size:12px;color:var(--warn);margin-top:2px}
-.firstnote{display:flex;gap:8px;align-items:flex-start;padding:8px 10px;border-radius:10px;background:rgba(255,180,88,.10);border:1px solid #6A4A22;font-size:12px;line-height:16px;color:var(--soft)}
+.firstnote{display:flex;gap:8px;align-items:flex-start;padding:8px 10px;border-radius:10px;background:var(--warn-tint);border:1px solid var(--warn-line);font-size:12px;line-height:16px;color:var(--soft)}
 .firstnote svg{width:15px;height:15px;stroke:var(--warn);flex:none;margin-top:1px}
 .pfown{display:flex;flex-direction:column;gap:8px;padding:10px 12px;border-radius:10px;background:var(--well);border:1px solid var(--wellline)}
 /* Its disks as small pills that wrap: as many as the PC has, one line each, how full under it. */
 .pfdisks{display:flex;flex-wrap:wrap;gap:6px}
 .pfdisk{position:relative;display:flex;align-items:baseline;gap:6px;height:30px;padding:0 10px 2px;border-radius:8px;background:var(--card);border:1px solid var(--cardline);color:var(--soft);font-size:12px;white-space:nowrap;overflow:hidden}
-.pfdisk:hover{border-color:#6E5B78;color:var(--text)}
+.pfdisk:hover{border-color:var(--edge);color:var(--text)}
 .pfdisk.on{border-color:var(--accent);box-shadow:0 0 0 1px var(--accent) inset;color:var(--text)}
 .pfdisk b{font-size:13px;align-self:center}
 .pfdisk>span{align-self:center}
@@ -211,12 +181,11 @@ main{flex:1;min-width:0;height:100%;position:relative;background:radial-gradient
 .pfdisk .tag2{font-size:10.5px;color:var(--mute2);padding:1px 5px;border-radius:5px;background:var(--well)}
 .lockbtn{width:30px;height:28px;flex:none;border-radius:8px;border:1px solid var(--wellline);background:transparent;display:inline-flex;align-items:center;justify-content:center}
 .lockbtn svg{width:14px;height:14px;stroke:var(--mute)}
-.lockbtn[aria-pressed="true"]{border-color:var(--warn);background:rgba(255,180,88,.14)}
+.lockbtn[aria-pressed="true"]{border-color:var(--warn);background:var(--warn-tint)}
 .lockbtn[aria-pressed="true"] svg{stroke:var(--warn)}
-.keys{display:flex;flex-wrap:wrap;gap:14px;align-items:center;font-size:12px;color:var(--mute)}
-kbd{font-family:var(--mono);font-size:11px;color:var(--text);background:#2E2438;border:1px solid #4E4058;border-bottom-width:2px;border-radius:5px;padding:1px 6px;margin-right:5px}
-.saverow{display:flex;align-items:center;gap:12px;padding:8px 14px;border-radius:10px;background:rgba(255,255,255,0.035)}
-.saverow.top{padding:14px 16px;background:rgba(255,155,85,.10);box-shadow:inset 3px 0 0 var(--accent)}
+kbd{font-family:var(--mono);font-size:11px;color:var(--text);background:var(--raised);border:1px solid var(--edge);border-bottom-width:2px;border-radius:5px;padding:1px 6px;margin-right:5px}
+.saverow{display:flex;align-items:center;gap:12px;padding:8px 14px;border-radius:10px;background:var(--card)}
+.saverow.top{padding:14px 16px;background:var(--accent-tint);box-shadow:inset 3px 0 0 var(--accent)}
 .savename{font-size:14px;font-weight:600;color:var(--text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .saverow.top .savename{font-size:17px}
 .savedate{font-size:12px;color:var(--soft);font-variant-numeric:tabular-nums}
@@ -225,7 +194,7 @@ kbd{font-family:var(--mono);font-size:11px;color:var(--text);background:#2E2438;
 .fthead{font-size:11px;color:var(--mute);letter-spacing:.06em;text-transform:uppercase;border-bottom:1px solid var(--cardline)}
 .ftrow+.ftrow{border-top:1px solid var(--cardline)}
 .ftmain{cursor:pointer}
-.ftmain:hover{background:#231C2D}
+.ftmain:hover{background:var(--raised)}
 .ftname{font-weight:600;color:var(--text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .ftsave{color:var(--soft);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13px}
 .ftdate{color:var(--mute2);font-size:12px;font-variant-numeric:tabular-nums;white-space:nowrap}
@@ -236,9 +205,9 @@ kbd{font-family:var(--mono);font-size:11px;color:var(--text);background:#2E2438;
 .slotcol>.head h2{margin:0;flex:1;font-size:15px}
 .slotcol>.list{flex:1;min-height:0;overflow:auto;display:flex;flex-direction:column}
 .slotrow{display:flex;align-items:center;gap:10px;padding:9px 14px;border-bottom:1px solid var(--cardline)}
-.slotrow.from{background:#2E2230}
+.slotrow.from{background:var(--warn-tint)}
 .slotrow .sl{width:84px;flex:none;font-size:11px;letter-spacing:.06em;text-transform:uppercase;font-weight:600;color:var(--mute2)}
-.slotrow .sl.auto{color:var(--warn)}
+.slotrow .sl.auto{color:var(--soft)}
 .slotrow .nm{flex:1;min-width:0;display:flex;flex-direction:column;gap:1px}
 .slotrow button{flex:none;white-space:nowrap}
 .slotrow .nm b{font-weight:600;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -246,51 +215,38 @@ kbd{font-family:var(--mono);font-size:11px;color:var(--text);background:#2E2438;
 .hday{font-size:11px;letter-spacing:.08em;text-transform:uppercase;color:var(--mute2);margin:10px 16px 2px}
 .hfolder{font-size:11.5px;color:var(--mute2);margin:10px 16px 2px;display:flex;gap:8px;align-items:center}
 .hfolder span{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.hitem{display:flex;align-items:center;gap:10px;margin:3px 12px;padding:7px 10px;border-radius:8px;background:#120E19;border:1px solid var(--cardline);color:var(--text);text-align:left;font:inherit}
-.hitem:hover:not(:disabled){border-color:#4E4058}
-.hitem.on{background:#2E2230;border-color:var(--warn)}
+.hitem{display:flex;align-items:center;gap:10px;margin:3px 12px;padding:7px 10px;border-radius:8px;background:var(--deep);border:1px solid var(--cardline);color:var(--text);text-align:left;font:inherit}
+.hitem:hover:not(:disabled){border-color:var(--edge)}
+.hitem.on{background:var(--warn-tint);border-color:var(--warn)}
 .hitem .t{width:40px;flex:none;font-size:12px;color:var(--mute2);font-variant-numeric:tabular-nums}
 .hitem .nm{flex:1;min-width:0}
 .hitem .nm b{display:block;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .hitem .nm small{font-size:11px;color:var(--mute2)}
 .hitem .nm small.now{color:var(--warn)}
 .hitem .nm small.bk{color:var(--ok)}
-.hitem .go{flex:none;font-size:12px;white-space:nowrap;color:#FFD9C2}
+.hitem .go{flex:none;font-size:12px;white-space:nowrap;color:var(--text)}
 .hitem.on .go{color:var(--warn)}
 .slotrail{min-width:0;padding:14px 0;display:flex;flex-direction:column;align-items:center;gap:12px;color:var(--soft);cursor:pointer;font:inherit}
 .slotrail span{writing-mode:vertical-rl;font-size:12px;letter-spacing:.06em;text-transform:uppercase;white-space:nowrap}
-.slotbanner{display:flex;align-items:center;gap:12px;background:#3A2A20;border:1px solid #7A5A33;border-radius:10px;padding:10px 14px}
+.slotbanner{display:flex;align-items:center;gap:12px;background:var(--warn-tint);border:1px solid var(--warn-line);border-radius:10px;padding:10px 14px}
 .slotbanner span{flex:1}
 .ftmore{padding:4px 14px 12px;display:flex;flex-direction:column;gap:8px}
 .savetag{display:inline-block;font-size:10px;font-weight:700;letter-spacing:.06em;padding:1px 7px;border-radius:999px;vertical-align:1px}
-.savetag.auto{background:#5A4A63;color:#FFF6F2}
-.savetag.slot{background:var(--accent);color:#23091A}
-.shnums{display:flex;gap:16px;flex-wrap:wrap;font-size:12px;color:var(--mute)}
-.shnums b{color:var(--text);font-weight:600}
+.savetag.auto{background:var(--line);color:var(--text)}
+.savetag.slot{background:var(--accent);color:var(--on-accent)}
 .rtiles{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:4px}
 .rtile{padding:2px 4px;min-width:0}
 .rnum{font-family:var(--disp);font-stretch:semi-condensed;font-size:26px;font-weight:600;line-height:1.1;color:var(--text);white-space:nowrap}
 .rnum small{font-family:var(--sans,inherit);font-size:12px;font-weight:500;color:var(--mute);margin-left:2px}
 .rlab{font-size:11px;color:var(--mute);letter-spacing:.04em}
 .fpswrap{display:block;width:100%;padding:0;border:0;background:none;cursor:pointer;border-radius:8px}
-.fpswrap:hover{background:#231C2D}
+.fpswrap:hover{background:var(--raised)}
 .fpsline{display:block;width:100%;height:110px}
 .rfull{display:flex;flex-direction:column;gap:8px;border-top:1px solid var(--cardline);padding-top:8px}
-.rstats{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:8px}
-.rstat{background:#272031;border-radius:8px;padding:6px 8px;min-width:0}
-.rval{font-family:var(--mono);font-size:14px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.tail{flex:1;min-height:0;overflow:auto;font-family:var(--mono);font-size:11px;line-height:15px;color:#DCCFE0;white-space:pre;
+.tail{flex:1;min-height:0;overflow:auto;font-family:var(--mono);font-size:11px;line-height:15px;color:var(--soft);white-space:pre;
   background:var(--well);border:1px solid var(--cardline);border-radius:9px;padding:8px 10px}
 .bottom{height:66px;flex:none;display:flex;gap:16px;align-items:center}
 .bottom .hint{flex:1;min-width:0;font-size:12px;line-height:16px;color:var(--mute)}
-.start{width:280px;height:66px;flex:none;color:#2A0A1E;display:flex;align-items:center;justify-content:center;gap:14px;
-  border-radius:14px 14px 0 14px;clip-path:polygon(0 0,100% 0,100% 70%,92% 100%,0 100%);background:var(--play);box-shadow:0 6px 26px rgba(255,155,85,.25)}
-.start:hover:not(:disabled){filter:brightness(1.08)}
-.start:disabled{background:#3A2F45;color:#D0C0D8;box-shadow:none}
-.start.stop{background:#352A42;color:var(--text);box-shadow:none}
-.start.stop.armed{background:var(--bad);color:#1A0606;text-shadow:none}
-.start .big{font-size:36px;line-height:34px;font-weight:700;letter-spacing:.1em}
-.start .sub{font-size:11px;font-weight:600;opacity:.8;white-space:nowrap}
 
 /* Tabs */
 .tab{height:100%;display:flex;flex-direction:column}
@@ -299,7 +255,7 @@ kbd{font-family:var(--mono);font-size:11px;color:var(--text);background:#2E2438;
 .tabhead .desc{font-size:13px;color:var(--mute2);margin-top:4px}
 .search{display:flex;align-items:center;gap:8px;height:36px;padding:0 12px;width:230px;flex:none;background:var(--well);
   border:1px solid var(--wellline);border-radius:10px;color:var(--mute)}
-.search:focus-within{border-color:#6E5B78}
+.search:focus-within{border-color:var(--edge)}
 .search input{flex:1;min-width:0;background:none;border:0;outline:0;color:var(--text);font:inherit;font-size:13px}
 .scroll{flex:1;min-height:0;overflow:auto;padding:0 28px 24px;display:flex;flex-direction:column;gap:26px}
 section h2{margin:0 0 8px 4px}
@@ -308,8 +264,8 @@ section h2{margin:0 0 8px 4px}
 .row.stack{flex-direction:column;align-items:stretch;gap:9px}
 .what{flex:1;min-width:0}
 .name{font-size:14px;font-weight:600;display:flex;align-items:center;gap:8px;flex-wrap:wrap}
-.tag{font-size:10.5px;font-weight:600;color:var(--warn);border:1px solid #6A4A22;border-radius:6px;padding:0 6px;line-height:16px}
-.tag.changed{color:#D3B5FF;border-color:#3A2466}
+.tag{font-size:10.5px;font-weight:600;color:var(--warn);border:1px solid var(--warn-line);border-radius:6px;padding:0 6px;line-height:16px}
+.tag.changed{color:var(--accent);border-color:var(--accent-line)}
 .tag.f10{color:var(--mute2);border-color:var(--wellline);cursor:help}
 .sublbl{display:flex;align-items:center;gap:10px;font-size:12px;font-weight:600;color:var(--soft);padding:14px 16px 4px;border-top:1px solid var(--cardline)}
 .sublbl::after{content:'';flex:1;height:1px;background:var(--cardline)}
@@ -327,7 +283,7 @@ section.sec.shut>:not(.sechead){display:none}
 .secnav button{font-size:12px;padding:4px 11px;border-radius:999px;border:1px solid var(--cardline);color:var(--soft);background:var(--card)}
 .secnav button:hover{color:var(--text);border-color:var(--accent)}
 .secnav .n{margin-left:5px;color:var(--accent);font-weight:600}
-.navcount{position:absolute;top:3px;right:9px;min-width:15px;height:15px;border-radius:8px;background:#3A2466;color:#EEDDFF;font-size:10px;line-height:15px;text-align:center;padding:0 4px}
+.navcount{position:absolute;top:3px;right:9px;min-width:15px;height:15px;border-radius:8px;background:var(--accent);color:var(--on-accent);font-size:10px;line-height:15px;text-align:center;padding:0 4px}
 .labbar{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:0 0 10px}
 .what .note{margin-top:3px}
 .more{font-size:12px;color:var(--mute2);text-decoration:underline dotted;text-underline-offset:2px;margin-left:4px}
@@ -340,18 +296,18 @@ section.sec.shut>:not(.sechead){display:none}
 .seg button.on{background:var(--picked);color:var(--pickedtext)}
 select{height:36px;min-width:240px;max-width:100%;padding:0 34px 0 12px;background:var(--well);border:1px solid var(--wellline);border-radius:9px;
   color:var(--text);font:inherit;font-size:13px;-webkit-appearance:none;appearance:none;cursor:pointer;
-  background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%239AA3B2' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E");
-  background-repeat:no-repeat;background-position:right 10px center;background-size:16px}
-select:hover,select:focus{border-color:#6E5B78}
+  background-image:linear-gradient(45deg,transparent 50%,var(--mute) 50%),linear-gradient(135deg,var(--mute) 50%,transparent 50%);
+  background-repeat:no-repeat;background-position:right 17px center,right 12px center;background-size:5px 5px}
+select:hover,select:focus{border-color:var(--edge)}
 .textin{height:36px;padding:0 12px;background:var(--well);border:1px solid var(--wellline);border-radius:9px;color:var(--text);
   font:inherit;font-size:13px;width:100%}
-.textin:focus{border-color:#6E5B78}
-.textin::placeholder{color:#A898B0}
+.textin:focus{border-color:var(--edge)}
+.textin::placeholder{color:var(--mute)}
 .check{display:flex;align-items:flex-start;gap:8px;font-size:12px;line-height:16px}
 .check .dot{width:7px;height:7px;margin-top:4px}
 .warmgrid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px}
-.warm{display:flex;flex-direction:column;gap:4px;padding:12px;border-radius:12px;background:#18131F;border:1.5px solid var(--cardline);min-width:0}
-.warm:hover{border-color:#5A4A63}
+.warm{display:flex;flex-direction:column;gap:4px;padding:12px;border-radius:12px;background:var(--deep);border:1.5px solid var(--cardline);min-width:0}
+.warm:hover{border-color:var(--edge)}
 .warm.on{border-color:var(--accent)}
 .warm .n{font-size:14px;font-weight:600}
 .warm .m{font-size:11px;font-weight:600}
@@ -359,12 +315,11 @@ select:hover,select:focus{border-color:#6E5B78}
 .code{font-family:var(--mono);font-size:12px;line-height:18px;color:var(--soft);background:var(--well);border:1px solid var(--cardline);
   border-radius:9px;padding:10px 12px;word-break:break-all;white-space:pre-wrap}
 .none{padding:24px 4px}
-.headbtn{margin-left:auto}
 
 #toast{position:fixed;right:18px;top:14px;max-width:420px;display:flex;flex-direction:column;gap:8px;z-index:5}
-.toast{display:flex;gap:10px;align-items:flex-start;padding:10px 12px;border-radius:10px;background:#2E1726;border:1px solid #5E2430;
-  color:#FBD5D5;font-size:12.5px;line-height:17px;box-shadow:0 6px 24px rgba(0,0,0,.4)}
-.toast .x{color:#FBD5D5;opacity:.7;flex:none;padding:0 2px}
+.toast{display:flex;gap:10px;align-items:flex-start;padding:10px 12px;border-radius:10px;background:var(--card);border:1px solid var(--bad-line);
+  color:var(--text);font-size:12.5px;line-height:17px;box-shadow:0 6px 24px var(--shade)}
+.toast .x{color:var(--text);opacity:.7;flex:none;padding:0 2px}
 
 /* Memory, caches, Output, questions */
 .grid2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;align-items:start}
@@ -376,59 +331,55 @@ select:hover,select:focus{border-color:#6E5B78}
 .askgb{font-size:22px;line-height:26px;font-weight:600}
 .btnrow{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
 .say{font-size:12px;line-height:16px;color:var(--soft)}
-.outbody{flex:1;min-height:0;display:flex;flex-direction:column;gap:10px;padding:0 28px 18px}
-.outpanel{flex:none;display:flex;flex-direction:column;border-top:1px solid var(--cardline);background:#0E0A14}
+.outpanel{flex:none;display:flex;flex-direction:column;border-top:1px solid var(--cardline);background:var(--deep)}
 .outpanel.open{flex:0 0 42%;min-height:160px}
 .outhead{display:flex;align-items:center;gap:10px;padding:8px 28px}
 .outtoggle{display:flex;align-items:center;gap:8px;color:var(--text)}
 .outtoggle:hover .secname{color:var(--accent)}
 .outpanel .outtext{margin:0 28px 12px}
-.outtext span.w{color:#FFB458}
-.outtext span.e{color:#FF4D5E}
+.outtext span.w{color:var(--warn)}
+.outtext span.e{color:var(--bad)}
 .outtext.only span.l{display:none}
 .outpanel.open{flex-basis:55%}
 .probs{flex:0 0 auto;max-height:42%;overflow:auto;margin:0 28px 12px;display:flex;flex-direction:column;gap:6px}
 .prob{display:flex;gap:10px;align-items:flex-start;padding:8px 12px;border-radius:10px;background:var(--card);border:1px solid var(--cardline)}
 .ptitle{font-size:13px;color:var(--text)}
 .lvl{flex:none;font-size:10px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;padding:2px 8px;border-radius:999px}
-.lvl.e{background:#3E1820;color:#FF4D5E}
-.lvl.w{background:#3A2A1A;color:#FFB458}
-.lvl.ok{background:#272031;color:var(--mute)}
-.outtext{flex:1;min-height:0;margin:0;overflow:auto;font-family:var(--mono);font-size:11.5px;line-height:15px;color:#EEE1EA;white-space:pre;
+.lvl.e{background:var(--bad-tint);color:var(--bad)}
+.lvl.w{background:var(--warn-tint);color:var(--warn)}
+.lvl.ok{background:var(--raised);color:var(--mute)}
+.outtext{flex:1;min-height:0;margin:0;overflow:auto;font-family:var(--mono);font-size:11.5px;line-height:15px;color:var(--soft);white-space:pre;
   overflow-wrap:anywhere;background:var(--well);border:1px solid var(--cardline);border-radius:10px;padding:10px 12px}
-.banner{margin:0 28px 12px;padding:6px 8px 6px 12px;border-radius:10px;background:#2E1820;border:1px solid #7A3340;display:flex;gap:10px;
+.banner{margin:0 28px 12px;padding:6px 8px 6px 12px;border-radius:10px;background:var(--accent-tint);border:1px solid var(--bad-line);display:flex;gap:10px;
   align-items:center;font-size:12.5px;color:var(--soft)}
-.primary{height:32px;padding:0 16px;border-radius:9px;background:var(--warm);color:#23091A;font-size:12.5px;font-weight:600;flex:none;
+.primary{height:32px;padding:0 16px;border-radius:9px;background:var(--warm);color:var(--on-accent);font-size:12.5px;font-weight:600;flex:none;
   text-align:center;white-space:nowrap}
 .primary:hover:not(:disabled){filter:brightness(1.08)}
-.primary:disabled{background:#30263B;color:#D0C0D8}
-.modal{position:fixed;inset:0;background:rgba(4,6,9,.66);display:flex;align-items:center;justify-content:center;z-index:10}
+.primary:disabled{background:var(--raised);color:var(--mute)}
+.modal{position:fixed;inset:0;background:var(--shade);display:flex;align-items:center;justify-content:center;z-index:10}
 .modal .box{width:min(560px,calc(100% - 48px));max-height:calc(100% - 48px);display:flex;flex-direction:column;gap:16px;padding:20px 22px;
-  background:var(--card);border:1px solid var(--wellline);border-radius:14px;box-shadow:0 14px 44px rgba(0,0,0,.55)}
+  background:var(--card);border:1px solid var(--wellline);border-radius:14px;box-shadow:0 14px 44px var(--shade)}
 .modal .box.wide{width:calc(100% - 64px);height:calc(100% - 64px)}
 .modal .q{font-size:13px;line-height:19px;color:var(--soft)}
 @media (max-height:664px){.nav{height:40px}}
 
-/* A controller in use (body.pad): the element it is on, shown plainly; a mouse or a key takes it away. */
-body.pad :focus{outline:3px solid var(--accent);outline-offset:2px;box-shadow:0 0 0 7px rgba(255,155,85,.30)}
-body.pad .seg button:focus{outline-offset:1px}
-/* Start's cut corner would cut an outline: a ring inside it. */
-body.pad .start:focus{outline:none;box-shadow:inset 0 0 0 3px var(--text);filter:brightness(1.1)}
 #padhint{position:fixed;left:84px;right:0;bottom:0;height:13px;display:none;justify-content:center;gap:16px;font-size:10.5px;
-  line-height:13px;color:#A898B0;pointer-events:none;z-index:4;white-space:nowrap}
+  line-height:13px;color:var(--mute);pointer-events:none;z-index:4;white-space:nowrap}
 body.pad #padhint{display:flex}
 #padhint b{color:var(--soft);font-weight:600;margin-right:4px}
 #padpick{z-index:11}
 .padpick .picklist{display:flex;flex-direction:column;gap:4px;overflow:auto;min-height:0;padding:4px 10px 4px 4px}
 .pickopt{min-height:36px;padding:6px 14px;border-radius:9px;background:var(--well);border:1px solid var(--wellline);font-size:13px;color:var(--soft)}
-.pickopt:hover{color:var(--text);border-color:#6E5B78}
+.pickopt:hover{color:var(--text);border-color:var(--edge)}
 .pickopt.on,.pickopt.on:hover{background:var(--picked);color:var(--pickedtext)}
 /* Windows' "Animation effects" off: nothing moves by itself. */
 @media (prefers-reduced-motion:reduce){*,*::before,*::after{animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important;scroll-behavior:auto!important}}
+/*CSS*/
 </style>
 </head>
 <body>
-<div id="app"><nav id="nav"></nav><main id="main"></main></div>
+<div id="app"><nav id="nav"></nav><main id="main"></main><div id="jobs" role="status"></div></div>
+<div id="ring" aria-hidden="true"></div>
 <div id="toast"></div>
 <div id="padhint" aria-hidden="true"></div>
 <script>
@@ -846,6 +797,7 @@ const TABS = {
       '§PlayStation controller', 'DsTriggers', 'DsHaptics']],
       ['Language', ['GameLanguage', 'Language']], ['Start', ['SkipMovies']]] },
   saves: { title: 'Saves', icon: 'save', keys: ['DataDir'], desc: 'Your saves, other saves on this PC, and backups.' },
+  library: { title: 'Library', icon: 'library', desc: 'Your photos and your mods, in one place.' },
   updates: { title: 'Update', icon: 'update', desc: 'This version and the newest one. Nothing is downloaded until you say so.' },
   lab: { title: 'Lab', icon: 'lab', expert: true, tester: true, desc: 'Tests for testers: change one, play, close. The report says what it did.' },
   system: { title: 'System', icon: 'engine', expert: true, desc: 'This PC, performance, shaders and caches.',
@@ -856,8 +808,8 @@ const TABS = {
       ['The start', ['#play', 'Build', 'Mods', 'More']], ['This launcher', ['#icon']]] },
   // The launcher's own settings: always in the nav, at its foot (not one of the Advanced tabs).
   settings: { title: 'Settings', icon: 'gear', desc: "This window, backups, updates, logs and this copy. The game's own are on the other tabs.",
-    groups: [['This window', ['LauncherLanguage', '#zoom', '#window']], ['Start and end of a game', ['AutoBackup', 'Notify']],
-      ['Updates and privacy', ['CheckUpdates', '#privacy']], ['Logs and help', ['#logpack', 'KeepLogs', '#files']],
+    groups: [['This window', ['LauncherLanguage', '#zoom', '#window', '#effects']], ['Folders', ['#game', '#place', '#files']], ['Start and end of a game', ['AutoBackup', 'Notify']],
+      ['Updates and privacy', ['CheckUpdates', '#privacy']], ['Logs and help', ['#logpack', 'KeepLogs']],
       ['This copy', ['#shortcuts', '#uninstall']]] },
 };
 // The names the tabs had before (-Shot -Page, an old view file): where each went.
@@ -913,14 +865,14 @@ function short(t) {
 
 function noteOf(k) {
   if (has(SPEC.tuning, k)) return SPEC.tuning[k].hint;
-  if (k === 'WarmPreset') return "On this engine, while the title waits at its menu: every pipeline it asks for, with a panel at the top of its picture. The next starts load them from the cache.";
+  if (k === 'WarmPreset') return "While the game waits at its menu, the engine makes the shaders it asks for, with a panel at the top of the picture. The next starts load them from the cache.";
   if (LANG === 'it' && IT && IT.notes[k]) return IT.notes[k];
   return cap(short(SPEC.help[k]));
 }
 
 function helpOf(k) {
   if (k === 'WarmPreset') return (SPEC.warmPresets[S.WarmPreset] || {}).help || '';
-  return SPEC.help[k] || '';
+  return choicesHelp(k);
 }
 
 // What an option is called on the page.
@@ -1145,6 +1097,7 @@ function icon(name, style) {
 // ---------------------------------------------------------------------------------------------
 // Changes: kept 400 ms after the last one, then checked again.
 function changed() {
+  careChanged();
   clearTimeout(saveTimer);
   saveTimer = setTimeout(flush, 400);
   render();
@@ -1186,7 +1139,7 @@ function go(p) {
   p = tabOf(p);
   if (TABS[p].expert && !expert) setExpert(true);
   const moved = page !== p;
-  if (moved) { page = p; query = ''; }
+  if (moved) { pageLeft(page, p); page = p; query = ''; }
   render();
   const sc = document.querySelector('.scroll');
   if (sc) sc.scrollTop = 0;
@@ -1196,6 +1149,7 @@ function go(p) {
 // What a tab asks for when it is shown: the Memory tab the page file, the Engine tab the caches, the
 // Output tab the start's output (and its end).
 function pageShown(p) {
+  libraryShown(p);
   if (p === 'system') { askMemory(); askCaches(); }
   if (p === 'updates' && !upd && !updChecking && S.CheckUpdates !== 'manual') checkUpdates();
   if (p === 'saves') askSaves();
@@ -1250,6 +1204,7 @@ function render() {
     padHint();
     return;
   }
+  beforeDraw();
   renderNav();
   main.replaceChildren(page === 'home' ? renderHome() : renderTab(page));
 
@@ -1264,6 +1219,7 @@ function render() {
     }
   } else if (padAt) padFocusPlace(padAt);
   padHint();
+  afterDraw();
 }
 
 // How many choices of a tab are away from their default (the Lab: its changed settings and tests).
@@ -1281,13 +1237,13 @@ function renderNav() {
     // Something new to install: a dot on the Update tab's icon (Home has its tile).
     p === 'updates' && updateAvailable() ? h('span', { class: 'navbadge', id: 'nav-updates-badge' }) : null,
     navCount(p) ? h('span', { class: 'navcount', id: 'nav-count-' + p, title: navCount(p) + ' changed from the default' }, String(navCount(p))) : null);
-  const basic = Object.keys(TABS).filter(p => !TABS[p].expert && p !== 'settings');
+  const basic = Object.keys(TABS).filter(p => !TABS[p].expert && !TABS[p].away && p !== 'settings');
   const more = Object.keys(TABS).filter(p => TABS[p].expert && (!TABS[p].tester || testerMode || page === p || navCount(p)));
-  nav.replaceChildren(
+  nav.replaceChildren(navLogo(),
     ...basic.map(item),
-    ...(expert ? [h('div', { class: 'navsep' }), h('div', { class: 'navhead' }, 'ADVANCED'), ...more.map(item)] : []),
+    ...(expert ? [h('div', { class: 'navsep' }), h('div', { class: 'navhead' }, 'Advanced'), ...more.map(item)] : []),
     // Settings at the foot, over the Advanced switch, with or without it.
-    h('div', { class: 'navsep foot' }), item('settings'),
+    h('div', { class: 'navsep foot' }), problemButton(), item('settings'),
     h('button', { class: 'expert', id: 'expert', role: 'switch', 'aria-checked': String(expert), title: 'Shows the System and Diagnostics tabs, and the Lab in testers\' mode (for testing and troubleshooting)',
       onclick: () => { setExpert(!expert); render(); } },
       h('span', { class: 'sw' + (expert ? ' on' : '') }, h('i')), 'Advanced'),
@@ -1408,8 +1364,8 @@ function statusRows() {
   // Updates.
   if (init && init.repo && !init.shot) {
     const u = upd;
-    if (updRun && !updRun.engine) add({ id: 'update', name: 'Update', level: 'wait', state: 'Updating', info: 'The game cannot be started until it ends.', extra: talkingBar() });
-    else if (updDone && updDone.code !== 0 && !updDone.engine) add({ id: 'update', name: 'Update', level: 'bad', state: 'Did not work', info: 'The version you had is still the one that runs.',
+    if (updRun && !updRun.engine) add({ id: 'update', name: 'Update', level: 'wait', state: updateWord(), info: 'The game cannot be started until it ends.', extra: talkingBar() });
+    else if (updDone && updDone.code !== 0 && !updDone.engine) add({ id: 'update', name: 'Update', level: 'bad', state: 'Did not work', info: careUpdateSays() || 'The version you had is still the one that runs.',
       acts: [{ label: 'Details', icon: 'log', onclick: () => showUpdateDetails(updDone.lines) }] });
     else if (updateAvailable()) {
       const blockedBy = run || u.running ? 'Close the game first.' : '';
@@ -1464,6 +1420,7 @@ function statusRows() {
       acts: a ? [] : to ? [{ label: 'Open', icon: 'tuning', onclick: () => { if (TABS[to] && TABS[to].expert) setExpert(true); go(to); } }] : [], node: a });
   }
   if (facts && !run) for (const w of homeKnow()) add({ id: 'k' + rows.length, name: w.replace(/:.*$/, '').slice(0, 40) || 'Note', level: 'note', state: 'Good to know', info: rest(w), title: w });
+  libraryStatus(add);
   return rows;
 }
 
@@ -1483,7 +1440,7 @@ function statusRow(r) {
     h('span', { class: 'dot', style: 'background:' + color }),
     h('span', { class: 'nm' }, r.name),
     h('span', { class: 'sv', style: 'color:' + color }, r.state, r.fixed ? ' ✓' : null),
-    h('span', { class: 'in selectable', id: r.infoId || null, title: r.title || r.info || null, 'data-cut': 'ok' }, r.info || ''),
+    h('span', { class: 'in selectable', id: r.infoId || null, title: r.title || r.info || null, 'data-cut': 'ok' }, r.info || ''), libraryNeeds(r),
     h('span', { class: 'acts' }, (r.acts || []).map(statusAct), r.node || null));
   return r.extra ? [row, h('div', { class: 'stextra' }, r.extra)] : row;
 }
@@ -1513,7 +1470,7 @@ function statusCard(rows) {
     h('span', { class: 'n' }, ok.length === 1 ? '1 already fine' : `${ok.length} already fine`),
     h('span', { class: 'what' }, ok.map(r => tr(r.name)).join(' · ')),
     h('span', { class: 'sh' }, statusOpen ? 'Hide' : 'Show', chevStatus(statusOpen))) : null;
-  return h('div', { class: 'card status' + (anyBad ? ' bad' : ''), id: 'status-home', style: todo ? 'border-color:' + (anyBad ? '#5E2430' : '#6A4A22') : null },
+  return h('div', { class: 'card status' + (anyBad ? ' bad' : ''), id: 'status-home', style: todo ? 'border-color:' + (anyBad ? 'var(--bad-line)' : 'var(--warn-line)') : null },
     h('div', { class: 'head' }, h('h2', { class: 'disp' }, 'Status'),
       todo ? h('span', { class: 'cnt', style: 'color:' + (anyBad ? 'var(--bad)' : 'var(--warn)') }, todo === 1 ? '1 to do' : `${todo} to do`) : null,
       news ? h('span', { class: 'cnt', style: 'color:var(--accent)' }, news === 1 ? '1 new' : `${news} new`) : null),
@@ -1539,21 +1496,6 @@ function newsSeenNow() {
   newsSeen = v.head;
   try { localStorage.setItem('hle-news-seen', v.head); } catch (e) { /* this window only */ }
 }
-function newsCard() {
-  const v = newsHead();
-  if (!v || newsSeen === v.head || run) return null;
-  const items = (v.items || []).slice(0, 3);
-  const more = (v.items || []).length - items.length;
-  const [date, name] = splitHead(v.head);
-  // One line at the foot of the column, so that nothing above it moves when it comes or goes; its
-  // changes are on the Update tab (on hover here).
-  return h('div', { class: 'card newsline', id: 'news-home', title: items.join('\n') + (more > 0 ? '\n…' : '') },
-    h('span', { class: 'newtag' }, 'New'),
-    h('span', { class: 'newsname' }, name + (date ? ' · ' + date : '')),
-    h('button', { class: 'ghost small', id: 'news-all', onclick: () => go('updates') }, "What's new"),
-    h('button', { class: 'ghost small', id: 'news-hide', onclick: () => { newsSeenNow(); render(); } }, 'Hide'));
-}
-
 // A CHANGELOG.md heading, "2026-12-11 Less processor work", as [date, name].
 function splitHead(head) {
   const m = /^(\d{4}-\d{2}-\d{2})\s+(.*)$/.exec(String(head || ''));
@@ -1563,27 +1505,6 @@ function splitHead(head) {
   return [`${d.getDate()} ${months[d.getMonth()]} ${d.getFullYear()}`, m[2]];
 }
 
-function state() {
-  const n = facts ? statusTodo(statusRows()) : homeFixes().length;
-  if (init && !init.repo) return { level: 'bad', eyebrow: 'NOT READY', head: 'Not set up' };
-  if (run) return { level: 'run', eyebrow: run.preload ? 'PRELOADING' : 'RUNNING', head: run.preload ? 'Preloading' : run.cachesDone ? 'Playing' : 'Starting' };
-  if (!facts && factsError) return { level: 'warn', eyebrow: 'COULD NOT CHECK', head: 'Not checked' };
-  if (!facts) return { level: 'wait', eyebrow: 'CHECKING', head: 'One moment' };
-  if (facts.blocked) return { level: 'bad', eyebrow: 'NOT READY', head: 'Play waits' };
-  if (n) return { level: 'warn', eyebrow: 'ALMOST READY', head: n === 1 ? 'One thing to fix' : `${n} things to fix` };
-  return { level: 'ok', eyebrow: 'READY TO PLAY', head: "Everything's set" };
-}
-
-const STATE_COLOR = { ok: 'var(--ok)', warn: 'var(--warn)', bad: 'var(--bad)', run: 'var(--accent)', wait: 'var(--mute)' };
-
-function heroBands() {
-  const w = document.createElement('span');
-  w.innerHTML = '<svg class="bands" aria-hidden="true" viewBox="0 0 560 172" preserveAspectRatio="none"><defs><pattern id="dots" width="14" height="14" patternUnits="userSpaceOnUse"><circle cx="2" cy="2" r="1.2" fill="rgba(255,255,255,.09)"/></pattern><linearGradient id="hb" x1="0" x2="1" y1="0" y2="0"><stop offset="0" stop-color="#FF9B55"/><stop offset=".6" stop-color="#FFB458"/><stop offset="1" stop-color="#FFD39A"/></linearGradient></defs>'
-    + '<polygon points="300,0 560,0 560,172 221,172" fill="rgba(255,255,255,.06)"/><polygon points="300,0 560,0 560,172 221,172" fill="url(#dots)"/>'
-    + '<polygon points="150,0 172,0 93,172 71,172" fill="rgba(255,255,255,.22)"/><polygon points="215,0 290,0 211,172 136,172" fill="url(#hb)"/>'
-    + '<polygon points="300,0 316,0 237,172 221,172" fill="#FFF1D6"/></svg>';
-  return w.firstChild;
-}
 
 function pcLine() {
   if (init && !init.repo) return 'scripts\\launcher.ps1 was not found next to this program: it runs from the repository folder (target\\<build>\\hle-launcher.exe).';
@@ -1596,7 +1517,6 @@ function pcLine() {
 // This PC as the presets read it (the exe's `pc`): each part, what it is, and where it falls (low,
 // mid or high end: launcher/src/sysinfo.rs `tiers`).
 const TIER_WORD = { low: 'low end', mid: 'mid range', high: 'high end' };
-const TIER_COLOR = { low: 'var(--warn)', mid: 'var(--mute2)', high: 'var(--ok)' };
 const DISK_WORD = { nvme: 'NVMe SSD', ssd: 'SSD', hdd: 'hard disk', '': 'disk' };
 function pcParts() {
   const p = init && init.pc;
@@ -1613,49 +1533,8 @@ function pcParts() {
   if (d) out.push({ id: 'disk', what: 'Game disk', text: d.root.replace(/\\$/, ''), sub: [DISK_WORD[d.kind] || 'disk', `${d.freeGB} GB free`], tier: t.disk });
   return out;
 }
-// Home's banner, under its title: one small line. With nothing to fix, this PC in a few words (each
-// part and where it falls are on System > This PC, in the tooltip and in the Best preset's).
-function pcShort() {
-  const parts = pcParts();
-  if (!parts.length) return pcLine();
-  const by = id => (parts.find(x => x.id === id) || {}).text;
-  const p = init.pc;
-  return [by('gpu'), by('cpu'), by('ram') ? by('ram') + ' RAM' : '', p.display && p.display.hz ? p.display.hz + ' Hz' : ''].filter(Boolean).join(' · ');
-}
 function pcTiers() {
   return pcParts().filter(x => x.tier).map(x => tr(x.what) + ': ' + tr(TIER_WORD[x.tier])).join(' · ');
-}
-
-function chips() {
-  if (!facts) return [];
-  const out = [];
-  const levels = [], texts = [];
-  const chip = (level, text, title) => { levels.push(level); texts.push(text); return h('span', { class: 'chip', title: title || null }, h('span', { class: 'dot', style: 'background:' + (LEVEL[level] || 'var(--mute)') }), text); };
-  const e = facts.exe || {};
-  out.push(chip(e.level, e.level === 'ok' ? 'Game found' : e.level === 'warn' ? 'Game: check it' : e.path ? 'Not the game' : 'Game not found', e.path));
-  out.push(chip(facts.built ? 'ok' : 'bad', facts.built ? 'Engine built' : 'Engine not built'));
-  const f = facts.ffx || {};
-  if (S.Fsr !== 'off' || S.FrameGen !== 'off' || f.path) {
-    out.push(chip(f.level, f.level === 'ok' ? 'AMD FSR files ready' : f.level === 'warn' ? (f.path ? 'AMD FSR files: check them' : 'No AMD FSR files') : 'AMD FSR files refused'));
-  }
-  // All well: one chip says so, the parts in its tooltip; a part not right shows itself.
-  if (out.length && levels.every(l => l === 'ok')) return [chip('ok', 'All ready', texts.map(t => tr(t)).join(' · '))];
-  return out;
-}
-
-function summaryValue(k) {
-  const v = S[k];
-  if (k === 'Output') {
-    const o = offered(k).find(x => x[0] === v);
-    const m = o && /(\d+x\d+)/.exec(o[1]);
-    if (v === 'title') return '3840x2160 (default)';
-    if (v === 'screen') return m ? m[1] + ' (screen)' : 'Match this screen';
-    return v;
-  }
-  if (k === 'Fsr') return v === 'auto' ? 'Automatic' : v === 'off' ? "Off (game's upscaler)" : 'FSR ' + cap(v);
-  if (k === 'FrameRate') return v === 'title' ? '30 fps (default)' : v === 'unlimited' ? 'Unlimited' : v + ' fps';
-  const o = (SPEC.options[k] || []).find(x => x[0] === v);
-  return o ? cap(o[1].replace(/\s*\(.*\)$/, '')) : v;
 }
 
 // What sets each warning right, by how launcher.ps1's Get-Warnings begins it.
@@ -1861,6 +1740,7 @@ function presetCheck() {
 // The preset picked last and what it changed, for its Undo (this window only, until the next pick or game).
 let presetPrev = null;     // { id, back: [{k, to}] }
 function pickPreset(id) {
+  post('by\npreset');
   const before = presetPicked;
   presetPicked = id;
   try { localStorage.setItem('hle-preset', id); } catch (e) { /* this window only */ }
@@ -1871,6 +1751,7 @@ function pickPreset(id) {
 function presetUndo() {
   const p = presetPrev;
   if (!p) return;
+  post('by\npreset');
   presetPrev = null;
   presetPicked = p.id || '';
   try { if (p.id) localStorage.setItem('hle-preset', p.id); else localStorage.removeItem('hle-preset'); } catch (e) { /* this window only */ }
@@ -1901,6 +1782,8 @@ function proposals() {
   if (run || !r) return [];
   const fps = r.fpsMean == null ? NaN : Number(r.fpsMean), busy = r.busy == null ? NaN : Number(r.busy);
   if (!Number.isFinite(fps) || !Number.isFinite(busy) || !(Number(r.playS) >= 120)) return [];
+  const short1 = careProposals();
+  if (short1) return short1;
   const band = proposalBands();
   const target = band.target;
   const out = [];
@@ -2054,7 +1937,8 @@ function rowShown(k) {
   if (k === 'HudScale' || k === 'HudPlacement') return /^(3440|5120)x/.test(S.Output);
   if (k === '#nvheap') return !!(nvHeap && nvHeap.nvidia);
   if (k === 'Dlss' || k === '#dlss') return nvidiaCard();
-  if (k === '#uninstall') return !!(init && init.readyMade);
+  if (k === '#place') return !!(init && init.repo && !init.setup);
+  if (k === '#uninstall') return !!(init && (init.readyMade || init.removable));
   return true;
 }
 
@@ -2076,77 +1960,10 @@ function otherChoicesLine() {
     h('span', null, 'Also changed:'), g ? link('graphics', g) : null, m ? link('game', m) : null);
 }
 
-// Home: the state, what to fix (only when something is), four choices, the last game, Start.
-function renderHome() {
-  const st = state();
-  const color = STATE_COLOR[st.level];
-  const fixes = facts ? homeFixes() : [];
-  const reason = !run && fixes.length ? fixes[0].replace(/^([^:]+):\s*/, '$1: ').split(/(?<=\.)\s/)[0] : pcLine();
-  const hero = h('div', { class: 'hero' }, heroBands(),
-    h('div', { class: 'herotext' },
-      h('div', { class: 'eyebrow', style: 'color:' + color }, h('span', { class: 'dot', style: 'background:' + color }), st.eyebrow,
-        factsAsked && facts ? h('span', { class: 'checking' }, '· checking again') : null,
-        h('span', { class: 'chips', style: 'margin-left:8px;letter-spacing:0;font-weight:500' }, chips())),
-      h('h1', { class: 'disp' }, st.head),
-      !run && !fixes.length && pcParts().length
-        ? h('button', { class: 'pcline pclink', id: 'hero-pc', title: pcTiers() + ' · ' + tr('System › This PC'), onclick: () => go('system') }, pcShort())
-        : h('div', { class: 'pcline', title: pcLine() }, reason)));
-
-  const pickList = quickEdit ? h('div', { style: 'display:flex;flex-wrap:wrap;gap:6px' }, QUICK_CAN.map(k => {
-    const on = quickKeys.includes(k);
-    return h('button', { class: 'chip', 'aria-pressed': String(on), style: on ? 'border-color:var(--accent);color:var(--text)' : null,
-      disabled: !on && quickKeys.length >= 6,
-      onclick: () => setQuick(on ? quickKeys.filter(x => x !== k) : [...quickKeys, k]) }, (on ? '✓ ' : '+ ') + tr(nameOf(k)));
-  })) : null;
-  const quick = h('div', { class: 'card', style: 'padding:10px 12px;display:flex;flex-direction:column;gap:8px;flex:none' },
-    h('div', { class: 'cardhead', style: 'display:flex;align-items:center' }, h('h2', { class: 'disp', style: 'font-size:15px;flex:1' }, 'Quick settings'),
-      h('button', { class: 'more', id: 'quick-edit', onclick: () => { quickEdit = !quickEdit; render(); } }, quickEdit ? 'Done' : 'Edit')),
-    presetBlock(),
-    // With the proposals open, they take the quick settings' place.
-    propOpen ? null : pickList,
-    propOpen ? null : h('div', { class: 'summary', style: 'grid-template-columns:repeat(2,minmax(0,1fr))' }, QUICK.map(([label, k]) => homeChoice(tr(label), k))),
-    propOpen ? null : otherChoicesLine());
-
-  // Left: the quick settings and the Status list (what can need you, with its action right there).
-  const left = [quick, statusCard(statusRows())];
-  if (factsError && facts) left.push(h('div', { class: 'note', style: 'color:var(--warn);flex:none' }, tr('Not checked again') + ': ' + factsError));
-  // Right: what is new after an update, where you left off, the shaders while a start runs, the last start.
-  // The last game first, where it always is; what to continue under it; what is new at the foot.
-  const right = [run ? preloadCard() : lastCard(), continueCard(), newsCard()];
-  return h('div', { class: 'home' }, hero,
-    h('div', { class: 'mid' }, h('div', { class: 'col left' }, left),
-      h('div', { class: 'col right' }, right)),
-    bottom());
-}
-
-// A save's kind as a tag: AUTOSAVE (grey) or SLOT N (orange).
+// A save's kind as a tag: Autosave (grey) or Slot N (yellow).
 function saveTag(sv) {
-  return sv && sv.auto ? h('span', { class: 'savetag auto' }, tr('AUTOSAVE'))
-    : h('span', { class: 'savetag slot' }, tr(slotText(sv)).toUpperCase());
-}
-
-// Where you left off: the newest save of the folder the next start uses; or, when that folder has
-// none and another has, the way to them (the Saves tab).
-function continueCard() {
-  const sv = saves;
-  if (!sv || !sv.mine) return null;
-  const list = Array.isArray(sv.mine.saves) ? sv.mine.saves : [];
-  const tile = (color, title, sub, btn) => h('div', { class: 'card tile', id: 'continue-home', style: 'flex:none' + (color === 'warn' ? ';border-color:#7A3340' : '') },
-    h('div', { class: 'round', style: 'background:#272031;color:var(--' + (color === 'warn' ? 'warn' : 'ok') + ')' }, icon('save')),
-    h('div', { class: 'body' }, h('div', { class: 'title' }, title),
-      h('div', { class: 'note', style: 'white-space:nowrap;overflow:hidden;text-overflow:ellipsis', 'data-cut': 'ok', title: sub }, sub)),
-    btn);
-  const toSaves = h('button', { class: 'ghost small', id: 'continue-saves', onclick: () => go('saves') }, 'Saves');
-  if (list.length) {
-    const l = latest(list);
-    const top = l.auto && (!l.hand || l.auto.when >= l.hand.when) ? l.auto : l.hand;
-    const t = tile('ok', 'Continue: ' + saveName(top), dateText(top.when), toSaves);
-    t.querySelector('.title').append(' ', saveTag(top));
-    return t;
-  }
-  const elsewhere = Array.isArray(sv.others) && sv.others.some(o => Array.isArray(o.saves) && o.saves.length);
-  if (elsewhere) return tile('warn', 'Your saves are in another folder', 'The next start uses ' + folderName(sv.mine.data, sv) + ', which has none.', toSaves);
-  return null;
+  return sv && sv.auto ? h('span', { class: 'savetag auto' }, tr('Autosave'))
+    : h('span', { class: 'savetag slot' }, tr(slotText(sv)));
 }
 
 // The engine built (a copy from the source) or put back (a ready-made copy) here, with its progress
@@ -2176,27 +1993,6 @@ function num(n) {
   return Math.round(n || 0).toLocaleString(LANG === 'it' ? 'it-IT' : 'en-US');
 }
 
-// The count of the cache while it runs, under the hint: counted so far, the pace, the time, the MB
-// read, and the total of the last count when there was one (a bar and the time left by its pace).
-function planCountView(c) {
-  const secs = (c.ms || 0) / 1000;
-  const rate = secs > 0.2 ? c.files / secs : 0;
-  const total = c.lastFiles > 0 ? c.lastFiles : 0;
-  const pct = total ? Math.min(99, Math.floor(c.files * 100 / total)) : -1;
-  const left = total && rate > 0 && c.files < total ? (total - c.files) / rate : null;
-  const mb = (c.bytes || 0) / 1048576;
-  return h('div', { id: 'plan-count', style: 'display:flex;flex-direction:column;gap:2px' },
-    h('div', { style: 'display:flex;gap:10px' },
-      h('span', { style: 'flex:1;min-width:0;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis' },
-        'Counting the shaders in the cache', ': ', num(c.files), total ? [' ', 'of about', ' ', num(total)] : null),
-      h('span', { style: 'flex:none' }, (pct >= 0 ? pct + ' %  ·  ' : '') + num(rate) + '/s  ·  ' + seconds(secs)),
-      left != null ? h('span', { style: 'flex:none' }, 'about ' + seconds(left) + ' left') : null),
-    h('div', { class: 'bar' + (pct < 0 ? ' busy' : ''), role: 'progressbar', 'aria-valuenow': pct < 0 ? null : pct, style: 'margin-top:3px' },
-      h('i', { style: pct >= 0 ? 'width:' + pct + '%' : null })),
-    h('div', { style: 'font-size:11px' }, num(mb), ' ', 'MB read',
-      total ? ['  ·  ', 'last count', ': ', num(total), ' ', 'in', ' ', seconds((c.lastMs || 0) / 1000)] : ['  ·  ', 'first count: no total to compare yet']));
-}
-
 function seconds(s) {
   s = Math.max(0, Math.round(s));
   if (s >= 3600) return `${Math.floor(s / 3600)} h ${String(Math.floor(s % 3600 / 60)).padStart(2, '0')} min`;
@@ -2207,51 +2003,6 @@ function seconds(s) {
 function clock(t) {
   const d = new Date(t);
   return String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
-}
-
-function preloadCard() {
-  const p = SPEC.warmPresets[S.WarmPreset] || {};
-  const blocked = !facts || !!facts.blocked || (init && !init.repo);
-  if (run && !run.cachesDone) {
-    const g = run.progress;
-    const pct = g && g.Percent >= 0 ? g.Percent : -1;
-    return h('div', { class: 'card', style: 'padding:14px 16px;display:flex;flex-direction:column;gap:4px;flex:none' },
-      h('div', { style: 'display:flex;align-items:center;gap:12px' },
-        h('div', { class: 'round', style: 'width:34px;height:34px;background:#3A1A22;color:var(--accent)' }, icon('loading', 'width:18px;height:18px')),
-        h('div', { style: 'flex:1;min-width:0' },
-          h('div', { class: 'title', style: 'font-size:14px;font-weight:600' }, g && g.What ? g.What : run.preload ? 'Preload now' : 'Starting'),
-          h('div', { class: 'note' }, g ? (g.Status || '') : 'Starting the game: it prepares its shaders at its menu.')),
-        run.preload ? h('button', { class: 'ghost small', onclick: stopClick }, stopArmed ? 'Stop it?' : 'Stop') : null),
-      h('div', { class: 'bar' + (pct < 0 ? ' busy' : ''), role: 'progressbar', 'aria-valuenow': pct < 0 ? null : pct }, h('i', { style: pct >= 0 ? 'width:' + pct + '%' : null })),
-      h('div', { class: 'note', style: 'display:flex;gap:10px;margin-top:4px' },
-        h('span', { style: 'flex:1;min-width:0' }, g && g.Operation ? g.Operation : ''),
-        g && g.Left >= 0 ? h('span', { style: 'flex:none' }, 'about ' + seconds(g.Left) + ' left') : null));
-  }
-  if (run && run.cachesDone) {
-    return h('div', { class: 'card tile', style: 'flex:none' },
-      h('div', { class: 'round', style: 'background:#15302A;color:var(--ok)' }, icon('loading')),
-      h('div', { class: 'body' }, h('div', { class: 'title' }, 'Shaders: at the menu'),
-        h('div', { class: 'note' }, run.preload ? 'Ending…' : 'The game prepares any missing shaders at its menu (its panel shows how far), then you play.')));
-  }
-  // The shader cache in numbers (pipelines, size, when made), with what you can do about it.
-  const ready = plan && plan.level === 'ok';
-  const nums = plan && plan.files > 0 ? h('div', { class: 'shnums', id: 'plan-home', title: plan.long || null },
-    h('span', null, h('b', null, num(plan.files) + (plan.more ? '+' : '')), ' ', tr('pipelines')),
-    h('span', null, h('b', null, num((plan.bytes || 0) / 1048576)), ' MB'),
-    plan.made ? h('span', null, tr('made'), ' ', h('b', null, plan.made)) : null,
-    plan.older ? h('span', { style: 'color:var(--warn)' }, tr(`${plan.older} older left aside`)) : null) : null;
-  const say = planBusy ? h('div', { class: 'note', id: 'plan-home' }, tr('Counting the shaders in the cache…') + ' ' + (planProg ? num(planProg.files) : ''))
-    : nums ? h('div', { class: 'note' }, ready ? tr('The next start loads them: no stutter from shaders.') : plan.short)
-      : plan && plan.short ? h('div', { class: 'note', id: 'plan-home', style: 'color:' + (LEVEL[plan.level] || 'var(--mute2)'), title: plan.long || null }, plan.short)
-        : h('div', { class: 'note' }, cap(p.time || ''));
-  return h('div', { class: 'card', style: 'flex:none;padding:12px 14px;display:flex;flex-direction:column;gap:8px' },
-    h('div', { style: 'display:flex;align-items:center;gap:12px' },
-      h('div', { class: 'round', style: 'width:34px;height:34px;background:' + (ready ? '#15302A' : '#3A2A16') + ';color:var(--' + (ready ? 'ok' : 'warn') + ')' }, icon('loading', 'width:18px;height:18px')),
-      h('div', { style: 'flex:1;min-width:0' },
-        h('div', { style: 'font-size:14px;font-weight:600' }, planBusy || !plan ? 'Shaders' : ready ? 'Shaders: ready' : 'Shaders: not prepared yet'), say),
-      h('button', { class: 'ghost small', id: 'plan-home-again', disabled: blocked || !canPlan() || planBusy, title: 'Counts the pipelines in the cache again', onclick: askPlan }, 'Count again'),
-      h('button', { class: 'ghost small', id: 'plan-home-settings', onclick: () => go('system') }, 'Settings')),
-    nums);
 }
 
 // Why Start waits a moment: what changes what a start reads.
@@ -2291,43 +2042,6 @@ function nvHeapButton(id) {
     done ? '✓ Set' : nvHeapBusy ? 'Waiting for Windows…' : heapDone ? 'Give it its own shader cache' : `Set it to ${nvHeap.want} MB`);
 }
 
-function lastCard() {
-  const box = h('div', { class: 'card lastcard' });
-  const head = h('div', { style: 'display:flex;align-items:center;gap:12px' },
-    h('div', { class: 'round', style: 'width:34px;height:34px;background:#272031;color:var(--mute2)' }, icon('log', 'width:18px;height:18px')));
-  if (!last) {
-    head.append(h('div', { style: 'flex:1;min-width:0' }, h('div', { style: 'font-size:14px;font-weight:600' }, 'Last start'),
-      h('div', { class: 'note' }, S.LogFile === 'on' ? 'None kept yet. Each start keeps its output in the logs folder.' : 'Log file is off: a start keeps its output only until the next one.')),
-      h('button', { class: 'ghost small', onclick: () => post('open\nlogs') }, 'Logs folder'));
-    box.append(head);
-    return box;
-  }
-  let what = 'Last start';
-  let sub = (last.log || '').split(/[\\/]/).pop();
-  if (last.seconds != null) {
-    what = last.preload ? 'Preload ended' : 'Last start ended';
-    sub = `after ${seconds(last.seconds)}` + (last.code ? `, exit code ${last.code}${last.code === 1 ? ' (nothing started)' : ''}` : '');
-  }
-  // The game's window never opened: said plainly, with the phase it stopped in.
-  // Exit code 78 is the engine's own stop on a card with no DirectX ray tracing: said in plain words.
-  const failed = last.code === 78 ? tr('This graphics card has no DirectX ray tracing, which the game needs, so the engine did not start it. Advanced > System > Card without ray tracing can start it anyway, with ray tracing off.')
-    : (last.code === -2005270523 || last.code === 2289696773) && nvHeapLow() ? tr("The graphics driver stopped the game (device removed). On NVIDIA the first thing to try is the shader memory, still the driver's 512 MB: the card above sets it.")
-    : last.stoppedIn ? tr(`The game did not open: it stopped at "${tr(LAUNCH_WORDS[last.stoppedIn] || last.stoppedIn)}". Its last lines are below; Open log has them all.`) : null;
-  head.append(h('div', { style: 'flex:1;min-width:0' }, h('div', { style: 'font-size:14px;font-weight:600' }, what),
-    h('div', { class: 'note', style: 'white-space:nowrap;overflow:hidden;text-overflow:ellipsis', 'data-cut': 'ok', title: last.log || '' }, sub),
-    failed ? h('div', { class: 'note', id: 'last-failed', style: 'color:var(--bad)' }, failed) : null),
-    h('button', { class: 'ghost small', id: 'last-output', onclick: () => { outOpen = true; go('diagnostics'); } }, 'Output'),
-    h('button', { class: 'ghost small', onclick: () => { outOpen = true; go('diagnostics'); } }, 'Open log'));
-  box.append(head);
-  if (last.report && !last.stoppedIn && !/(^|;)\s*HLE_UI=classic\b/i.test(S.More || '')) {
-    box.append(reportView(last.report));
-    return box;
-  }
-  const tail = Array.isArray(last.tail) ? last.tail : [];
-  if (tail.length) box.append(h('div', { class: 'tail selectable', 'data-scroll': 'tail' }, plain(tail.slice(-8).join('\n'))));
-  return box;
-}
-
 // How the last game went (launcher/src/report.rs): a line of the frame rate in play with its
 // average dashed, four numbers, and under a click the full account (switches, Lab, errors, why a
 // number is missing). The frame rate, its line and the longest frame are of the game itself: the
@@ -2365,7 +2079,7 @@ function reportView(r) {
       .filter(([, t]) => n(t) == null || /\(/.test(String(t))).map(([l, t]) => l + ': ' + t);
     const full = h('div', { class: 'rfull' });
     if (said.length) full.append(h('div', { class: 'note' }, ...said.map(t => h('div', null, t))));
-    full.append(h('div', { class: 'note' }, 'Stutters in play (worst 99th percentile / longest frame): ' + (r.stutter || '–')));
+    full.append(h('div', { class: 'note' }, (r.low1 != null ? 'Stutters in play: ' : 'Stutters in play (worst 99th percentile / longest frame): ') + (r.stutter || '–')));
     const sw = Array.isArray(r.switches) ? r.switches : [];
     if (sw.length) full.append(h('div', { class: 'note' }, 'Switches on:'), h('div', { style: 'display:flex;flex-wrap:wrap;gap:6px' }, ...sw.map(x => h('span', { class: 'chip selectable', style: 'font-family:var(--mono)' }, x))));
     const labOn = Array.isArray(r.lab) ? r.lab : [];
@@ -2376,7 +2090,7 @@ function reportView(r) {
     }
     full.append(h('div', { style: 'display:flex;gap:8px' },
       h('button', { class: 'ghost small', onclick: () => post('open\nreport') }, 'Open report'),
-      h('button', { class: 'ghost small', onclick: () => { outOpen = true; go('diagnostics'); } }, 'Open log')));
+      h('button', { class: 'ghost small', onclick: () => { outOpen = true; go('diagnostics'); } }, 'Open the log')));
     box.append(full);
   }
   return box;
@@ -2390,9 +2104,9 @@ function fpsLine(v, avg) {
   const x = i => (i / (v.length - 1)) * (W - 8) + 4, y = f => H - 6 - (f / top) * (H - 14);
   const pts = v.map((f, i) => x(i).toFixed(1) + ',' + y(f).toFixed(1)).join(' ');
   const svg = `<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" class="fpsline" role="img" aria-label="${tr('Frame rate in play')}">`
-    + (avg ? `<line x1="0" x2="${W}" y1="${y(avg).toFixed(1)}" y2="${y(avg).toFixed(1)}" stroke="#4FDDA0" stroke-width="1" stroke-dasharray="4 4" vector-effect="non-scaling-stroke"/>` : '')
-    + `<polyline points="${pts}" fill="none" stroke="#F36A78" stroke-width="2" vector-effect="non-scaling-stroke" stroke-linejoin="round"/>`
-    + `<circle cx="${x(lowAt).toFixed(1)}" cy="${y(v[lowAt]).toFixed(1)}" r="3.5" fill="#FFB458"/></svg>`;
+    + (avg ? `<line x1="0" x2="${W}" y1="${y(avg).toFixed(1)}" y2="${y(avg).toFixed(1)}" style="stroke:var(--mute)" stroke-width="1" stroke-dasharray="4 4" vector-effect="non-scaling-stroke"/>` : '')
+    + `<polyline points="${pts}" fill="none" style="stroke:var(--accent)" stroke-width="2" vector-effect="non-scaling-stroke" stroke-linejoin="round"/>`
+    + `<circle cx="${x(lowAt).toFixed(1)}" cy="${y(v[lowAt]).toFixed(1)}" r="3.5" style="fill:var(--warn)"/></svg>`;
   const wrap = h('button', { class: 'fpswrap', title: tr('Frame rate in play, loads and menus left out: the dashed line is the average, the dot the lowest stretch.'),
     onclick: () => { reportOpen = !reportOpen; render(); } });
   wrap.innerHTML = svg;
@@ -2404,20 +2118,6 @@ function plain(t) {
   return String(t).replace(/\x1b\[[0-9;]*[A-Za-z]/g, '');
 }
 
-function stopClick() {
-  if (!stopArmed) {
-    stopArmed = true;
-    clearTimeout(stopTimer);
-    stopTimer = setTimeout(() => { stopArmed = false; render(); }, 3000);
-    render();
-    return;
-  }
-  stopArmed = false;
-  clearTimeout(stopTimer);
-  post('stop');
-  render();
-}
-
 // A start's phases, Start to the game's window (launcher/src/launch.rs).
 const LAUNCH_WORDS = {
   check: 'Checking the choices and your copy',
@@ -2427,66 +2127,11 @@ const LAUNCH_WORDS = {
   window: "The game's window is open",
 };
 
-// Where a start is, under the hint: the phase, the step, the time so far, and a bar with the
-// percentage when earlier starts on this PC measured each phase (none yet: a bar with no number).
-function launchView(l) {
-  const pct = l.percent == null ? -1 : l.percent;
-  const step = tr(`Step ${Math.min(l.phase + 1, l.of)} of ${l.of}`);
-  const more = l.percent == null ? tr('first measured start: no percentage yet') : '';
-  return h('div', { id: 'launch', style: 'display:flex;flex-direction:column;gap:2px' },
-    h('div', { style: 'display:flex;gap:10px' },
-      h('span', { style: 'flex:1;min-width:0;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis' }, step + ' · ' + tr(LAUNCH_WORDS[l.key] || l.key)),
-      h('span', { style: 'flex:none' }, (pct >= 0 ? pct + ' %  ·  ' : '') + seconds(l.elapsed || 0)),
-      l.left != null ? h('span', { style: 'flex:none' }, 'about ' + seconds(l.left) + ' left') : null),
-    h('div', { class: 'bar' + (pct < 0 ? ' busy' : ''), role: 'progressbar', 'aria-valuenow': pct < 0 ? null : pct, style: 'margin-top:3px' },
-      h('i', { style: pct >= 0 ? 'width:' + pct + '%' : null })),
-    more ? h('div', { style: 'font-size:11px' }, more) : null);
-}
-
-function bottom() {
-  let hint, btn, hintColor = null;
-  if (run) {
-    const l = !run.preload && run.launch && run.launch.phase < run.launch.of ? run.launch : null;
-    hint = l ? launchView(l)
-      : run.preload ? 'Preload now: the caches are made without starting the title. Stop leaves the rest for the next start.'
-      : `Started at ${clock(run.since)}. Stop ends the title and everything the start started.`;
-    btn = h('button', { class: 'start stop' + (stopArmed ? ' armed' : ''), id: 'start', onclick: stopClick },
-      stopGlyph(),
-      h('span', { style: 'display:flex;flex-direction:column;align-items:flex-start' },
-        h('span', { class: 'big disp' }, stopArmed ? 'Sure?' : 'Stop'),
-        h('span', { class: 'sub' }, stopArmed ? 'Click again to stop it' : run.preload ? 'Preloading'
-          : l ? (l.percent == null ? tr('Starting…') : tr(`Starting ${l.percent} %`)) : run.cachesDone ? 'The title is running' : 'Starting')));
-  } else {
-    const noRepo = init && !init.repo;
-    const blocked = facts && facts.blocked;
-    const waiting = !facts && !factsError;
-    const busy = busyWhy();
-    // AMD's DLLs got after Start offered them: how it went, until the next start.
-    const got = !busy && dlssFromStart && dlssGet && dlssGet.text ? dlssGet : !busy && ffxFromStart && ffxGet && ffxGet.text ? ffxGet : null;
-    hint = noRepo ? 'Play needs the repository folder: run hle-launcher.exe from target\\<build>\\ there.'
-      : blocked ? `Play waits for ${blocked}.`
-      : busy ? (planBusy && !updRun && planProg ? planCountView(planProg) : busy)
-      : waiting ? 'Looking at this PC and the choices first (a few seconds).'
-      : got ? got.text
-      : factsError && !facts ? 'The choices could not be checked; Start still checks them itself.'
-      : h('div', { class: 'keys' }, h('span', null, h('kbd', null, 'F10'), tr('Menu')), h('span', null, h('kbd', null, 'F9'), tr('Performance')),
-        h('span', null, h('kbd', null, 'Alt+Enter'), tr('Window')));
-    if (got && !noRepo && !blocked && !waiting) hintColor = LEVEL[got.level] || null;
-    const off = !!(noRepo || blocked || waiting || busy || startPending);
-    btn = h('button', { class: 'start', id: 'start', disabled: off, 'aria-label': 'Play', onclick: startClick },
-      playGlyph(),
-      h('span', { style: 'display:flex;flex-direction:column;align-items:flex-start' },
-        h('span', { class: 'big disp' }, 'Play'),
-        h('span', { class: 'sub' }, startPending ? 'Starting…' : noRepo || blocked ? 'Not ready' : busy ? (planBusy ? 'Counting' : 'One moment') : waiting ? 'Checking'
-          : homeWarnings().length ? 'Ready, read the notes' : 'Ready')));
-  }
-  return h('div', { class: 'bottom' }, h('div', { class: 'hint', style: hintColor ? 'color:' + hintColor : null }, hint), btn);
-}
-
 // Start: with FSR picked and AMD's DLLs nowhere, they are offered once first (the title keeps its own
 // upscaler without them).
 function startClick() {
   keepNow();
+  if (!libraryRoom()) return;
   const d = facts && facts.dlss;
   // An NVIDIA card without NVIDIA's DLSS: offered once in this window, before AMD's files.
   if (d && d.nvidia && !d.path && S.Dlss !== 'off' && S.Fsr !== 'off' && S.FrameGen === 'off' && !dlssOffered) {
@@ -2514,18 +2159,6 @@ function beginStart() {
   post('start');
 }
 
-function playGlyph() {
-  const w = document.createElement('span');
-  w.innerHTML = '<svg viewBox="0 0 24 24" style="width:28px;height:28px" aria-hidden="true"><path d="M7 4l13 8-13 8z" fill="currentColor"/></svg>';
-  return w.firstChild;
-}
-
-function stopGlyph() {
-  const w = document.createElement('span');
-  w.innerHTML = '<svg viewBox="0 0 24 24" style="width:24px;height:24px" aria-hidden="true"><rect x="5" y="5" width="14" height="14" rx="2" fill="currentColor"/></svg>';
-  return w.firstChild;
-}
-
 // ---------------------------------------------------------------------------------------------
 
 // How long the search has run: it ends by itself within about 12 s (launcher.ps1's cap).
@@ -2536,6 +2169,7 @@ function lookingText() {
 }
 setInterval(() => { const el = document.getElementById('game-elapsed'); if (el) el.textContent = lookingText(); }, 500);
 
+let place = null;         // where the game and this copy are: { game, copy, canMove }
 function searchAgain() {
   if (S.Exe) S.Exe = '';
   lookSince = Date.now();
@@ -2563,7 +2197,7 @@ function checkUpdates() {
 }
 
 function updateAvailable() {
-  return !!(upd && (upd.state === 'available' || upd.state === 'rebuild'));
+  return !!(upd && (upd.state === 'available' || upd.state === 'rebuild')) && !careSkipped();
 }
 
 // An update under way, said in words, with its bar: step, what is built, how far.
@@ -2577,9 +2211,8 @@ function talkingBar() {
     : st.step >= 2 && st.step <= 4 && pct >= 0 ? `${st.title}: ${pct} % (${st.done} of about ${st.total} ${st.unit === '' && upd && upd.mode === 'release' ? 'files' : 'parts'})`
     : st.title + '…';
   const now = st.line && /^built /.test(st.line) ? st.line.replace(/^built /, 'Built ') : st.line && /^Downloaded /.test(st.line) ? st.line : '';
-  return h('div', { style: 'display:flex;flex-direction:column;gap:5px' },
+  return h('div', { class: 'talking', role: 'progressbar', 'aria-valuenow': overall }, slice(52, st.title ? overall : null),
     h('div', { class: 'talk' }, h('span', { class: 'l' }, words), st.steps ? h('span', { style: 'flex:none;color:var(--mute)' }, `step ${st.step} of ${st.steps}`) : null),
-    h('div', { class: 'bar' + (!st.title ? ' busy' : ''), role: 'progressbar', 'aria-valuenow': overall }, h('i', { style: st.title ? 'width:' + overall + '%' : null })),
     h('div', { class: 'note', style: 'white-space:nowrap;overflow:hidden;text-overflow:ellipsis' }, now || (setup ? 'Checked before anything is put in place.' : 'The game cannot be started until it ends.')));
 }
 
@@ -2590,6 +2223,7 @@ function showUpdateDetails(lines) {
 
 function renderUpdates() {
   const u = upd;
+  if ((init && init.readyMade) || (u && u.mode === 'release')) return h('div', { class: 'scroll', 'data-scroll': 'tab-updates' }, careUpdates(u), versionsCard(u));
   const fact = (k, v, color) => [h('span', { class: 'k' }, k), h('span', { class: 'v selectable', style: color ? 'color:' + color : null }, v == null || v === '' ? '-' : v)];
   const stateColor = !u ? 'var(--mute2)' : u.state === 'current' || u.state === 'ahead' ? 'var(--ok)' : updateAvailable() ? 'var(--accent)'
     : u.state === 'diverged' ? 'var(--mute2)' : 'var(--warn)';
@@ -2669,6 +2303,7 @@ function progressPane() {
   if (updRun) return talkingBar();
   if (updDone) {
     const ok = updDone.code === 0;
+    if (!ok && !updDone.engine) return careFailed();
     return h('div', { style: 'display:flex;align-items:center;gap:10px' },
       h('div', { class: 'say', style: 'flex:1;color:' + (ok ? 'var(--ok)' : 'var(--bad)') }, ok ? 'Updated and built: the launcher restarts.' : 'The update did not work; the version you had is still the one that runs.'),
       h('button', { class: 'ghost small', onclick: () => showUpdateDetails(updDone.lines) }, 'Details'));
@@ -2678,10 +2313,10 @@ function progressPane() {
 
 function askUpdate() {
   const u = upd;
-  if (!u || !u.canUpdate) return;
+  if (!u || !u.canUpdate || careAskUpdate(u)) return;
   const what = u.state === 'rebuild' ? 'Build this launcher and the engine again from the files that are here' : `Download ${u.count} change${u.count === 1 ? '' : 's'} from ${u.source} and build them`;
   ask(`${what}? It takes a few minutes (longer the first time) and the game cannot be started meanwhile. If any step fails, the version you have now stays. The launcher restarts when it is done.`,
-    u.state === 'rebuild' ? 'Build now' : 'Update now', 'Not now', () => { updDone = null; updRun = { state: null, lines: [] }; render(); post('updateNow'); });
+    u.state === 'rebuild' ? 'Build now' : 'Update now', 'Not now', careUpdateGo);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -2695,9 +2330,9 @@ function renderSetup() {
   const fact = (k, v) => [h('span', { class: 'k' }, k), h('span', { class: 'v selectable', style: 'overflow-wrap:anywhere' }, v == null || v === '' ? '-' : v)];
   const busy = !!updRun;
   const done = updDone && updDone.code === 0;
-  const head = h('div', { class: 'hero', style: 'height:108px;flex:none' }, heroBands(),
+  const head = h('div', { class: 'hero', style: 'flex:0 0 clamp(150px,27vh,220px)' }, heroBands(),
     h('div', { class: 'herotext' },
-      h('div', { class: 'eyebrow', style: 'color:var(--accent)' }, h('span', { class: 'dot', style: 'background:var(--accent)' }), 'SETUP'),
+      h('div', { class: 'eyebrow', style: 'color:var(--accent)' }, h('span', { class: 'dot', style: 'background:var(--accent)' }), 'Setup'),
       h('h1', { class: 'disp' }, s.installed ? 'Already installed' : 'Install Citrone'),
       h('div', { class: 'pcline' }, 'A ready-made copy, checked before it is installed. No administrator rights needed.')));
   const what = h('div', { class: 'card pane' },
@@ -2745,6 +2380,7 @@ function renderSetup() {
 function renderTab(p) {
   if (p === 'updates') return tabFrame(p, null, renderUpdates(), false);
   if (p === 'lab') return tabFrame(p, labReset(), renderLab(), true);
+  if (p === 'library') return tabFrame(p, null, renderLibrary(), false);
   if (p === 'saves') {
     return tabFrame(p, null, renderSaves(), false);
   }
@@ -2787,9 +2423,11 @@ function renderTab(p) {
     L(`${hidden} advanced settings hidden: the window's place and the folders.`, `${hidden} impostazioni avanzate nascoste: il posto della finestra e le cartelle.`),
     h('button', { class: 'more', id: 'show-advanced-foot', style: 'margin-left:0', onclick: () => setShowAdvanced(true) }, 'Show advanced')));
   if (p === 'system') {
-    if (!q || CACHE_WORDS.includes(q)) { groups.push(secBox(p, 'Caches', cachesSection().lastChild, 0)); names.push('Caches'); counts.push(0); }
+    if (!q || CACHE_WORDS.includes(q)) { groups.push(secBox(p, 'Caches', libraryCaches() || cachesWait(), 0)); names.push('Caches'); counts.push(0); }
     if (!q || 'memory page file commit ram'.includes(q)) { groups.push(secBox(p, 'Memory', renderMemory(), 0)); names.push('Memory'); counts.push(0); }
+    libraryChecks(q, groups, names, counts);
   }
+  careSections(p, q, groups, names, counts);
   const nav = secNav(p, names, counts);
   if (nav) groups.unshift(nav);
   if (p === 'settings' && !q) groups.unshift(testerBanner());
@@ -2854,9 +2492,9 @@ function tabFrame(p, extra, body, search) {
   return h('div', { class: 'tab' },
     h('div', { class: 'tabhead' },
       h('div', { style: 'flex:1;min-width:0' }, h('h1', { class: 'disp' }, t.title), h('div', { class: 'desc' }, t.desc)),
-      extra,
+      statePill(), extra,
       search ? h('label', { class: 'search' }, icon('search', 'width:16px;height:16px'),
-        h('input', { id: 'search-' + p, 'aria-label': 'Search settings', placeholder: 'Search this tab', value: query, spellcheck: 'false',
+        h('input', { id: 'search-' + p, 'aria-label': 'Search every setting', placeholder: 'Search every setting', value: query, spellcheck: 'false',
           oninput: e => { query = e.target.value; render(); } })) : null),
     runBanner(),
     body);
@@ -2882,7 +2520,8 @@ const SEC = {
   'Logs and crash report': ['log', 'Extra logs for a report.'],
   'Other folders with saves': ['files', 'Saves found elsewhere on this PC.'], Backups: ['save', 'Copies of your saves, newest first.'],
   'This window': ['display', 'Its language, its text size and where it opens.'], 'Start and end of a game': ['play', 'A backup before each start, and notifications.'],
-  'Updates and privacy': ['update', 'When it looks for updates, and what goes out.'], 'Logs and help': ['log', 'The log pack, old logs and the folders.'],
+  'Updates and privacy': ['update', 'When it looks for updates, and what goes out.'], 'Logs and help': ['log', 'The log pack and the old logs.'],
+  Folders: ['files', 'Where the game, Citrone and its files are.'],
   'This copy': ['home', 'Shortcuts, and uninstalling.'],
 };
 let shut = new Set();
@@ -2916,16 +2555,6 @@ function secNav(p, names, counts) {
     } }, tr(n), counts[i] ? h('span', { class: 'n' }, counts[i]) : null)));
 }
 
-// On a tab, while a start runs: what changes count from, and the way to its output and to Stop.
-function runBanner() {
-  if (!run) return null;
-  const text = run.preload ? 'Preload now is running: the caches are made without starting the title.'
-    : 'Game running: changes apply next start.';
-  return h('div', { class: 'banner' }, h('span', { class: 'dot', style: 'background:var(--accent)' }), h('span', { style: 'flex:1;min-width:0' }, text),
-    page !== 'diagnostics' ? h('button', { class: 'ghost small', onclick: () => { outOpen = true; go('diagnostics'); } }, 'Output') : null,
-    h('button', { class: 'ghost small', onclick: () => go('home') }, 'Home'));
-}
-
 const CACHE_WORDS = "caches cache empty the caches open the folder shaders' translations pipelines library the title's list";
 
 function matches(k, q) {
@@ -2939,10 +2568,13 @@ function matches(k, q) {
   if (k === '#ffx') text = "get amd's dlls fidelityfx fsr frame generation download";
   if (k === '#dlss') text = "get nvidia's dlss nvngx_dlss download upscaling geforce rtx";
   if (k === '#shortcut' || k === '#shortcuts') text = 'desktop start menu shortcut shortcuts lnk collegamento collegamenti menu start';
+  if (k === '#effects') text = 'motion effects animations animazioni effetti light slow pc';
   if (k === '#zoom') text = 'text size zoom bigger larger font dimensione del testo carattere';
   if (k === '#window') text = 'window size place position remember centre center finestra posizione ricorda centro';
   if (k === '#privacy') text = 'privacy data sent internet network github account dati rete';
   if (k === '#files') text = 'folders open logs choices file backups data cartelle apri dati';
+  if (k === '#game') text = 'the game folder files path where installed exe browse check verify gioco cartella percorso file dove verifica';
+  if (k === '#place') text = 'citrone folder path where installed install location move disk drive cartella percorso installazione sposta disco dove';
   if (k === '#uninstall') text = 'uninstall remove disinstalla rimuovi';
   if (k === '#tester') text = "testers' mode tester lab tests modalita tester";
   if (k === '#icon') text = 'launcher icon ico picture taskbar';
@@ -2974,8 +2606,6 @@ function what(k, advanced, extraNote) {
         onclick: () => { if (isOpen) opened.delete(k); else opened.add(k); render(); } }, isOpen ? 'Less' : 'More') : null) : null,
     isOpen && longer ? h('div', { class: 'full selectable' }, help) : null,
     defaultLine(k),
-    k === 'Hdr' && S.Hdr === 'on' && init && init.pc && init.pc.hdr === false
-      ? h('div', { class: 'note', style: 'margin-top:4px;color:var(--warn)' }, 'Windows has HDR off on this screen: the game runs in SDR until you turn it on in Windows display settings.') : null,
     k === 'Cores' ? coresNote() : null,
     extraNote || null);
 }
@@ -3029,7 +2659,7 @@ function row(k, advanced) {
   const labels = opts.map(o => optLabel(k, o));
   const total = labels.reduce((n, l) => n + l.length, 0);
   let ctl;
-  if (opts.length <= 5 && total <= 56) {
+  if (opts.length <= 5 && total <= choicesSegMost()) {
     ctl = h('div', { class: 'seg', role: 'radiogroup', 'aria-label': nameOf(k) }, opts.map((o, i) =>
       h('button', { class: S[k] === o[0] ? 'on' : null, id: `opt-${k}-${i}`, role: 'radio', 'aria-checked': String(S[k] === o[0]),
         onclick: () => setChoice(k, o[0]) }, labels[i])));
@@ -3064,7 +2694,7 @@ function textRow(k, advanced) {
   const input = h('input', { class: 'textin', id: 'text-' + k, 'aria-label': nameOf(k), placeholder, value: S[k], spellcheck: 'false',
     style: FOUND[k] ? 'flex:1;min-width:0' : null,
     oninput: e => { S[k] = e.target.value; clearTimeout(saveTimer); saveTimer = setTimeout(flush, 400); },
-    onchange: () => render() });
+    onchange: () => { careChanged(); render(); } });
   // A path: Browse (Windows' own dialog, from where the current one is) and Auto (found by itself).
   const line = !FOUND[k] ? input : h('div', { style: 'display:flex;gap:8px;align-items:center' }, input,
     h('button', { class: 'ghost', id: 'browse-' + k, title: k === 'FidelityFX' ? 'Pick the folder with the DLLs' : 'Pick the file',
@@ -3076,7 +2706,7 @@ function textRow(k, advanced) {
 // Settings' head: testers' mode, in sight. On, it shows the Lab and the Advanced tabs.
 function testerBanner() {
   return h('div', { class: 'card', id: 'tester-banner', style: 'padding:12px 16px;display:flex;align-items:center;gap:14px;border-color:' + (testerMode ? 'var(--accent)' : 'var(--cardline)') },
-    h('div', { class: 'round', style: 'width:34px;height:34px;flex:none;background:#3A1A22;color:var(--accent)' }, icon('lab', 'width:18px;height:18px')),
+    h('div', { class: 'round', style: 'width:34px;height:34px;flex:none;background:var(--accent-tint);color:var(--accent)' }, icon('lab', 'width:18px;height:18px')),
     h('div', { style: 'flex:1;min-width:0' }, h('div', { style: 'font-size:14px;font-weight:600' }, testerMode ? "Testers' mode is on" : 'Testing for the developers?'),
       h('div', { class: 'note' }, testerMode ? 'The Lab and the Advanced tabs are shown: the tests we ask testers to try, for this PC\'s card.'
         : "Testers' mode shows the Lab, with the tests we ask testers to try, and the Advanced tabs.")),
@@ -3101,7 +2731,7 @@ function logPackRow() {
 }
 
 function picRow(key) { return pic && pic.rows ? pic.rows.find(r => r.key === key) : null; }
-function picSet(k, v) { picLast = k; post('picSet\n' + k + '\n' + v); }
+function picSet(k, v) { picLast = k; careNote(k, v); post('picSet\n' + k + '\n' + v); }
 // One of those: its name and words, the pause it brings in game, and its value in the game's file.
 function picFactRow(key) {
   if (!picAsked) { picAsked = true; post('picGet'); }
@@ -3141,6 +2771,7 @@ function factRow(k) {
   if (k === '#distance') return distanceRow();
   if (k.startsWith('#pic:')) return picFactRow(k.slice(5));
   if (k === '#logpack') return logPackRow();
+  if (k === '#effects') return effectsRow();
   const say = s => (s && s.text ? h('div', { class: 'say selectable', style: 'margin-top:5px;color:' + (LEVEL[s.level] || 'var(--soft)') }, s.text) : null);
   if (k === '#render') {
     return h('div', { class: 'row' }, h('div', { class: 'what' }, h('div', { class: 'name' }, 'What you get'),
@@ -3179,8 +2810,8 @@ function factRow(k) {
     return h('div', { class: 'row stack' },
       h('div', { style: 'display:flex;gap:24px;align-items:center' },
         h('div', { class: 'what' }, h('div', { class: 'name' }, 'The start line'),
-          h('div', { class: 'note' }, 'What Start runs (scripts\\play.ps1), from the choices on these tabs.')),
-        h('button', { class: 'ghost', id: 'all-settings', disabled: !init || !init.repo, title: "Every setting play.ps1 would start with (play.ps1 -List): the preset's and these",
+          h('div', { class: 'note' }, 'What Play runs, from the choices on these tabs.')),
+        h('button', { class: 'ghost', id: 'all-settings', disabled: !init || !init.repo, title: "Every setting a start would use: the preset's and these",
           onclick: () => { keepNow(); post('list'); } }, 'All settings')),
       h('div', { class: 'code selectable' }, facts ? facts.play : 'Not checked yet.'));
   }
@@ -3190,7 +2821,7 @@ function factRow(k) {
     const color = plan && !planBusy ? LEVEL[plan.level] || 'var(--soft)' : 'var(--mute)';
     return h('div', { class: 'row' },
       h('div', { class: 'what' }, h('div', { class: 'name' }, 'In the cache'),
-        h('div', { class: 'note' }, "The pipeline library the next start loads, its files counted (launcher.ps1 -Plan): nothing is made and the title does not start. A new driver, or a new build whose shaders changed, makes them again at the title's menu."),
+        h('div', { class: 'note' }, "The shaders the next start loads from the cache, counted: nothing is made and the game does not start. A new driver, or a new version of the engine, makes them again at the game's menu."),
         h('div', { class: 'say', id: 'plan-text', style: 'margin-top:5px;color:' + color }, text,
           plan && plan.long && !planBusy ? h('button', { class: 'more', id: 'more-plan', 'aria-expanded': String(isOpen),
             onclick: () => { if (isOpen) opened.delete(k); else opened.add(k); render(); } }, isOpen ? 'Less' : 'More') : null),
@@ -3249,10 +2880,35 @@ function factRow(k) {
   if (k === '#files') {
     const b = (what, label) => h('button', { class: 'ghost small', id: 'open-' + what, onclick: () => post('open\n' + what) }, icon('files', 'width:14px;height:14px'), ' ', label);
     return h('div', { class: 'row stack' },
-      h('div', { class: 'what' }, h('div', { class: 'name' }, 'Folders'),
-        h('div', { class: 'note' }, "The launcher's own files on this PC, in Windows' file window."),
+      h('div', { class: 'what' }, h('div', { class: 'name' }, "Citrone's own files"),
+        h('div', { class: 'note' }, "Logs, choices, save backups and caches, in Windows' file window."),
         init && init.logs ? h('div', { class: 'fact selectable', style: 'margin-top:4px' }, init.logs) : null),
       h('div', { class: 'btnrow' }, b('logs', 'Logs'), b('settings', 'Choices file'), b('backups', 'Save backups'), b('data', 'Launcher data')));
+  }
+  if (k === '#game') {
+    const e = facts && facts.exe, dir = place && place.game, off = !!run || !init || !init.repo;
+    const looking = !facts && !factsError || (factsAsked && !e), fine = !!(e && e.path && e.level === 'ok');
+    return h('div', { class: 'row stack' },
+      h('div', { class: 'what' }, h('div', { class: 'name' }, 'The game'),
+        h('div', { class: 'note' }, 'Your own copy, read where it is: Citrone never changes, moves or deletes its files.'),
+        h('div', { class: 'fact selectable', style: 'margin-top:4px' }, looking ? 'Looking…' : dir || (e && e.path) || 'Not found yet'),
+        !looking && e && !fine && e.text ? say(e.text) : null),
+      h('div', { class: 'btnrow' },
+        dir ? h('button', { class: 'ghost small', id: 'open-game', onclick: () => post('open\ngame') }, icon('files', 'width:14px;height:14px'), ' ', 'Open') : null,
+        h('button', { class: fine ? 'ghost small' : 'primary small', id: 'game-change', disabled: off, title: "Pick the game's .exe (in the folder with MicrosoftGame.config)", onclick: () => post('pick\nExe\n' + (S.Exe || (e && e.path) || '')) }, fine ? 'Use another copy…' : 'Browse…'),
+        h('button', { class: 'ghost small', id: 'game-search', disabled: off || looking, title: 'Forget the copy found before and search this PC again', onclick: searchAgain }, 'Search again'),
+        fine ? h('button', { class: 'ghost small', id: 'game-check', disabled: off, title: 'Which files are missing or of another size', onclick: () => libraryTo('Checks') }, 'Check its files') : null));
+  }
+  if (k === '#place') {
+    const at = (place && place.copy) || (init && init.repo) || '', can = !!(place && place.canMove);
+    return h('div', { class: 'row stack' },
+      h('div', { class: 'what' }, h('div', { class: 'name' }, 'Citrone'),
+        h('div', { class: 'note' }, can ? 'You can move it, to another disk too: it is copied first, then opened from there. The profile you made for it in your graphics card\'s program has to be made again.'
+          : place ? 'This is a folder of source code: it is moved by hand, not from here.' : 'The launcher and the engine, built on this PC.'),
+        h('div', { class: 'fact selectable', style: 'margin-top:4px' }, at)),
+      h('div', { class: 'btnrow' },
+        h('button', { class: 'ghost small', id: 'open-repo', onclick: () => post('open\nrepo') }, icon('files', 'width:14px;height:14px'), ' ', 'Open'),
+        can ? h('button', { class: 'ghost small', id: 'place-move', disabled: !!run || !!updRun, title: run ? 'Not while the game runs' : null, onclick: () => post('placeMove') }, 'Move…') : null));
   }
   if (k === '#shortcuts') {
     const one = (start) => {
@@ -3279,7 +2935,7 @@ function factRow(k) {
   if (k === '#uninstall') {
     return h('div', { class: 'row' },
       h('div', { class: 'what' }, h('div', { class: 'name' }, 'Uninstall'),
-        h('div', { class: 'note' }, 'Removes this copy (' + ((init && init.repo) || '') + "), its shortcuts and its entry in Windows' installed apps. "
+        h('div', { class: 'note' }, 'Removes this copy (' + ((init && init.repo) || '') + "), its shortcuts and, if it has one, its entry in Windows' installed apps. "
           + 'Saves, settings and caches stay in %LOCALAPPDATA%\\hle; the game is not touched.')),
       h('button', { class: 'ghost', id: 'uninstall', disabled: !!run || !!updRun, title: run ? 'Not while the game runs' : null,
         onclick: () => ask("Uninstall Citrone? This window closes, the copy's folder and shortcuts are removed; your saves and settings are kept.",
@@ -3314,7 +2970,7 @@ function factRow(k) {
   const logs = k === '#logs';
   return h('div', { class: 'row' },
     h('div', { class: 'what' }, h('div', { class: 'name' }, logs ? 'Logs folder' : 'Choices file'),
-      h('div', { class: 'note' }, logs ? 'With Log file on, a file a start: run-<date>-<time>.log.' : "This window's choices, one NAME=value a line; scripts\\launcher.ps1 -Run starts the title with them without the window."),
+      h('div', { class: 'note' }, logs ? 'With Log file on, one file a start.' : "This window's choices, one NAME=value a line."),
       h('div', { class: 'fact selectable', style: 'margin-top:4px' }, init ? (logs ? init.logs : init.settingsPath) : '')),
     h('button', { class: 'ghost', onclick: () => post('open\n' + (logs ? 'logs' : 'settings')) }, logs ? 'Open logs folder' : 'Open choices file'));
 }
@@ -3405,7 +3061,7 @@ function pageScale(top, d) {
   const b = pageBands();
   const at = gb => Math.max(0, Math.min(100, (gb - 2) * 100 / (top - 2)));
   const need = b.need > 0 ? at(b.need) : 0, thin = b.need > 0 ? at(b.thin) : 0, most = b.most ? at(b.most) : 100;
-  const bar = `linear-gradient(90deg,var(--bad) 0%,var(--bad) ${need}%,var(--warn) ${need}%,var(--warn) ${thin}%,var(--ok) ${thin}%,var(--ok) ${most}%,#6E5C7A ${most}%,#6E5C7A 100%)`;
+  const bar = `linear-gradient(90deg,var(--bad) 0%,var(--bad) ${need}%,var(--warn) ${need}%,var(--warn) ${thin}%,var(--ok) ${thin}%,var(--ok) ${most}%,var(--edge) ${most}%,var(--edge) 100%)`;
   // The disk picked: past the size it has room for (a tenth to spare, as pageWarnings), red stripes over the colours.
   const room = d ? Math.floor((d.free * 0.9 - 2) / 2) * 2 : top;
   const full = room < top ? at(Math.max(2, room)) : 100;
@@ -3421,7 +3077,7 @@ function pageScale(top, d) {
     h('div', { style: 'position:relative' },
       h('div', { style: 'position:relative;height:8px;border-radius:99px;overflow:hidden;background:' + bar },
       full < 100 ? h('i', { title: L(`More than ${d.drive} has room for`, `Più di quanto ci sta su ${d.drive}`),
-        style: `position:absolute;top:0;bottom:0;right:0;left:${full}%;background:repeating-linear-gradient(135deg,var(--bad) 0 4px,#3A1A22 4px 8px)` }) : null),
+        style: `position:absolute;top:0;bottom:0;right:0;left:${full}%;background:repeating-linear-gradient(135deg,var(--bad) 0 4px,var(--accent-tint) 4px 8px)` }) : null),
       h('i', { style: `position:absolute;top:-3px;bottom:-3px;width:2px;border-radius:1px;background:var(--text);left:calc(${at(b.rec)}% - 1px)` })),
     h('div', { style: 'position:relative;height:14px;font-size:11px;color:var(--mute2)' }, shown.map(([gb, t], i) =>
       h('span', { style: `position:absolute;white-space:nowrap;left:${at(gb)}%;transform:translateX(${i === 0 ? '0' : i === shown.length - 1 ? '-100%' : '-50%'})` + (gb === b.rec ? ';color:var(--text)' : '') }, t))));
@@ -3473,9 +3129,7 @@ function renderMemory() {
   const setBusy = !!(memSet && memSet.busy);
   const left = h('div', { class: 'card pane' },
     h('h2', { class: 'disp' }, 'Page file'),
-    h('div', { class: 'note' }, 'Windows gives programs memory up to its commit limit: the RAM and the page files together. The title takes far more than it uses at once '
-      + '(35-44 GB at its peak, in bursts of 7 GB in 40 s), so a PC of 32 GB of RAM or less needs a page file. Too small, the layer first holds memory back '
-      + '(slower), then cuts textures, and at the limit the run ends with 0x8007000E.'),
+    h('div', { class: 'note' }, 'Windows lends programs memory from the RAM and the page files together. The game asks for far more than it uses: 35 to 44 GB at its peak. With 32 GB of RAM or less it needs a page file. When that is too small the game gets slower, then loses textures, then closes.'),
     m ? h('div', { class: 'facts' }, fact('RAM', m.ram), fact('Card memory', m.card), fact('Page files', m.files), fact('Commit limit', m.limit), fact('In use now', m.used))
       : h('div', { class: 'note', style: memError ? 'color:var(--warn)' : null }, memError || 'Reading the page files and the commit…'),
     m ? h('div', null, h('div', { class: 'lbl' }, 'Recommended for this PC'), h('div', { class: 'askgb', id: 'mem-ask', style: 'margin-top:4px' }, m.ask),
@@ -3486,16 +3140,15 @@ function renderMemory() {
       h('button', { class: 'ghost', id: 'mem-look', disabled: memAsked || setBusy, onclick: askMemory }, memAsked ? 'Looking…' : 'Look again')),
     memSet && memSet.text ? h('div', { class: 'say selectable', style: 'color:' + (LEVEL[memSet.level] || 'var(--soft)') }, memSet.text) : null,
     pageOwnBlock(setBusy),
-    h('div', { class: 'note' }, 'Set it runs scripts\\pagefile.ps1 -Set with these sizes: it asks first, then Windows asks for administrator rights. A larger file is '
+    h('div', { class: 'note' }, 'Set it asks first, then Windows asks for administrator rights. A larger file is '
       + 'taken at once where Windows allows it, else at the next restart. To undo it: System > About > Advanced system settings > Performance > Settings > Advanced > Virtual memory.'));
   const l = m && m.last;
   const right = h('div', { class: 'card pane' },
     h('h2', { class: 'disp' }, 'Measured in the starts made here'),
-    h('div', { class: 'note' }, "While a start of this window runs the title, the window reads the PC's commit every second: what all the programs took of the RAM and "
-      + `the page files together. Right is at least ${m ? m.margin : 6} GB left at the worst moment: from 4 GB left the layer holds memory back (slower), `
-      + 'from 1.5 GB it cuts textures, at none the run ends (0x8007000E). The most a start wanted sets the recommendation when it is more than the estimate.'),
+    h('div', { class: 'note' }, L(`While you play, the launcher reads every second how much memory all the programs took. At least ${m ? m.margin : 6} GB should be left at the worst moment: from 4 GB the game gets slower, from 1.5 GB it loses textures, at none it closes. When a start wanted more than the estimate, the recommendation follows it.`,
+      `Mentre giochi, il launcher legge ogni secondo quanta memoria hanno preso tutti i programmi. Nel momento peggiore devono restarne almeno ${m ? m.margin : 6} GB: da 4 GB il gioco rallenta, da 1,5 GB perde texture, a zero si chiude. Quando un avvio ne ha voluta più della stima, il consiglio segue quella.`)),
     h('div', { class: 'facts' }, fact('Last start', l && l.when), fact('PC at its peak', l && l.peak), fact('Least left', l && l.left, l && LEVEL[l.leftLevel]),
-      fact('The title', l && l.game), fact("The layer's words", l && l.layer, l && LEVEL[l.layerLevel])),
+      fact('The game', l && l.game), fact('The engine says', l && l.layer, l && LEVEL[l.layerLevel])),
     m ? h('div', { class: 'say', id: 'mem-verdict', style: 'font-size:13px;line-height:18px;color:' + (LEVEL[m.verdictLevel] || 'var(--mute2)') }, m.verdict) : null,
     m && m.runs ? h('div', { class: 'note' }, m.runs) : null);
   return h('div', { class: 'grid2' }, left, right);
@@ -3544,7 +3197,7 @@ function folderName(dir, sv) {
   if (p.toLowerCase() === def.toLowerCase()) return "This PC's default folder";
   if (p.toLowerCase().startsWith(sv.backups.toLowerCase())) {
     const m = /(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})/.exec(p.slice(sv.backups.length));
-    const why = /-before-restore$/i.test(p) ? ' (before a restore)' : /-before-copy$/i.test(p) ? ' (before a copy)' : '';
+    const why = /-before-restore$/i.test(p) ? ' (before a restore)' : /-before-copy$/i.test(p) ? ' (before a copy)' : /-before-update$/i.test(p) ? ' (before an update)' : '';
     return (m ? `Backup of ${+m[3]} ${MONTHS[+m[2] - 1]} ${m[1]}, ${m[4]}:${m[5]}` : 'Backup') + why;
   }
   const parts = p.split(/[\\/]/);
@@ -3560,12 +3213,6 @@ function moreWithData(dir) {
   const parts = String(S.More || '').split(';').map(x => x.trim()).filter(x => x && !/^HLE_DATA_DIR\s*=/i.test(x));
   if (dir) parts.push('HLE_DATA_DIR=' + dir);
   return parts.join(';');
-}
-
-// The newest autosave and the newest save made by hand of a folder (either may be missing).
-function latest(list) {
-  const top = f => list.filter(f).reduce((a, s) => (!a || s.when > a.when ? s : a), null);
-  return { auto: top(s => s.auto), hand: top(s => !s.auto) };
 }
 
 // "8 Dec 2026 · 18:07": the date and time a save was made, in full, as the game's own list shows them.
@@ -3608,7 +3255,7 @@ function labChanged() { return (LAB || []).filter(s => labValue(s.key) !== 'defa
 // Where a game setting of the Lab's list shows now: the Lab (testers'), or Graphics (moved there).
 function labInLab(s) { const l = levelOf('game:' + s.key); return l !== 'a' && l !== 'q' && cardFits(cardOf('game:' + s.key)); }
 function labInGraphics(s) { return levelOf('game:' + s.key) === 'a' && !!groupOf('game:' + s.key) && cardFits(cardOf('game:' + s.key)); }
-function labSet(k, v) { post('labSet\n' + k + '\n' + v); }
+function labSet(k, v) { careNote(k, v); post('labSet\n' + k + '\n' + v); }
 function labReset() {
   const games = lab ? labChanged().filter(labInLab).length : 0;
   const n = games + engineChanged().length;
@@ -3952,7 +3599,7 @@ function slotsBoard(sv, otherPlaces, busy, why) {
         h('div', { class: 'hfolder', title: o.data }, h('span', null, folderName(o.data, sv)),
           h('button', { class: 'more', disabled: busy, title: why || L('The next starts load the saves of this folder and save there', 'Le prossime partite caricano i salvataggi di questa cartella e salvano lì'),
             onclick: () => ask(L(`Use the saves of "${folderName(o.data, sv)}"? The next starts load them and save there.`, `Usare i salvataggi di "${folderName(o.data, sv)}"? Le prossime partite li caricano e salvano lì.`),
-              L('Use these saves', 'Usa questi'), L('Not now', 'Non ora'), () => { S.DataDir = o.data; S.More = moreWithData(''); savesMode = null; changed(); askSaves(); }) }, L('Use this folder', 'Usa questa cartella'))),
+              L('Use these saves', 'Usa questi'), L('Not now', 'Non ora'), () => { S.DataDir = o.data; S.More = moreWithData(''); savesMode = null; changed(); askSaves(); }) }, L('Use this folder', 'Usa questa cartella'))), libraryPlace(o),
         o.saves.slice().sort((x, y) => y.when - x.when).map(s => pickable({ data: o.data, title: o.title, container: s.container, name: saveName(s), when: s.when, key: 'o:' + o.data + ':' + s.container },
           saveName(s), shortWhen(s.when) + ' · ' + slotName(s.container), '', null))])));
   } else if (otherPlaces.length) {
@@ -4029,6 +3676,7 @@ function renderSaves() {
           onclick: () => { savesBusy = true; render(); post(`savesBackup\n${m.data}\n${m.title}`); } }, icon('save', 'width:15px;height:15px'), ' ', savesBusy ? 'Working…' : 'Back up now'),
         restoreButton(),
         h('button', { class: 'ghost', disabled: !sv.there, title: m.data, onclick: () => post('savesOpen\n' + m.data) }, icon('files', 'width:15px;height:15px'), ' ', 'Open the folder'),
+        libraryZip(busy, notWhile),
         S.DataDir || /HLE_DATA_DIR\s*=/i.test(S.More || '') ? h('button', { class: 'ghost', disabled: busy, title: notWhile,
           onclick: () => { S.DataDir = ''; S.More = moreWithData(''); changed(); askSaves(); } }, "Use this PC's default folder") : null,
         h('button', { class: 'ghost', disabled: savesAsked, onclick: askSaves }, savesAsked ? 'Looking…' : 'Look again')),
@@ -4057,7 +3705,7 @@ function renderSaves() {
         h('span', { class: 'ftsave' }, n ? saveName(n) : '-', ' ', n ? saveTag(n) : null),
         h('span', { class: 'ftdate' }, n ? dateText(n.when) : '-'),
         h('span', { class: 'ftn' }, count(o.saves.length), ' ', open ? '▴' : '▾')),
-      open ? h('div', { class: 'ftmore' }, saveRows(o.saves),
+      open ? h('div', { class: 'ftmore' }, libraryPlace(o), saveRows(o.saves),
         h('div', { class: 'btnrow' },
           h('button', { class: 'ghost small', disabled: busy, title: notWhile,
             onclick: () => ask(`Use the saves of "${folderName(o.data, sv)}"? The next starts load them and save there.`, 'Use these saves', 'Not now', () => useFolder(o)) }, 'Use these saves'),
@@ -4091,7 +3739,7 @@ function renderSaves() {
     backups.length ? h('div', { class: 'card ftable' }, (allB ? backups : backups.slice(0, FEW)).map(o => {
       const w = backupWhen(o, sv), n = newestSave(o.saves);
       return h('div', { class: 'ftrow' }, h('div', { class: 'ftmain', style: 'cursor:default', title: o.data },
-        h('span', { class: 'ftname' }, w.text, /-auto$/i.test(o.data) ? h('span', { class: 'note', style: 'margin-left:8px' }, tr('before a start')) : null),
+        h('span', { class: 'ftname' }, w.text, /-auto$/i.test(o.data) ? h('span', { class: 'note', style: 'margin-left:8px' }, tr('before a start')) : /-before-update$/i.test(o.data) ? h('span', { class: 'note', style: 'margin-left:8px' }, tr('before an update')) : null),
         h('span', { class: 'ftsave' }, n ? saveName(n) : '-', ' ', n ? saveTag(n) : null),
         h('span', { class: 'ftdate' }, count(o.saves.length)),
         h('span', { class: 'ftn' }, h('button', { class: 'ghost small', disabled: busy || !m.data, title: notWhile,
@@ -4101,7 +3749,7 @@ function renderSaves() {
 
   return h('div', { class: 'scroll', 'data-scroll': 'tab-saves' },
     main, said, board, found ? others : null,
-    secBox('saves', 'Backups', backupList, 0),
+    secBox('saves', 'Backups', libraryBackups(sv, backups, { busy: busy || !m.data, why: notWhile, restore: restoreOne }) || backupList, 0),
     h('div', { class: 'note', style: 'margin-top:4px' }, 'Names and dates as the game shows them; the completion percentage shows only in the game. '
       + 'Nothing here deletes a save.'));
 }
@@ -4120,29 +3768,9 @@ function askCaches() {
   post('caches');
 }
 
-function cachesSection() {
-  const c = caches;
-  const fact = (k, v) => [h('span', { class: 'k' }, k), h('span', { class: 'v selectable' }, v)];
-  const off = !c || !c.parts || emptying || !!run || planBusy;
-  return h('section', null, h('h2', { class: 'lbl' }, 'Caches'),
-    h('div', { class: 'card pane' },
-      c ? h('div', { class: 'facts' }, fact('Folder', c.dir + (c.there ? '' : ' (not made yet)')), fact('Translations', c.shaders), fact('Pipelines', c.pipes),
-        fact("The title's list", c.book))
-        : h('div', { class: 'note', style: cachesError ? 'color:var(--warn)' : null }, cachesError || 'Looking at the caches…'),
-      h('div', { class: 'note' }, "Emptied, the shaders are translated again and the pipelines made again by themselves; the list of what the title made is kept. "
-        + "AMD's driver keeps its own cache. For a cache that went bad, or after trying settings of the shaders."),
-      h('div', { class: 'btnrow' },
-        h('button', { class: 'ghost', id: 'empty-caches', disabled: off, title: run ? 'Not while a start runs' : null, onclick: askEmpty }, emptying ? 'Emptying…' : 'Empty the caches'),
-        h('button', { class: 'ghost', id: 'open-caches', disabled: !c || !c.there, onclick: () => post('open\ncaches') }, 'Open the folder'),
-        cacheSay && cacheSay.text ? h('span', { class: 'say', style: 'color:' + (LEVEL[cacheSay.level] || 'var(--soft)') }, cacheSay.text) : null)));
-}
-
-function askEmpty() {
-  const c = caches;
-  if (!c) return;
-  ask(`Empty the caches in ${c.dir}? The shaders' translations (${c.shaders}) and the pipeline library (${c.pipes}) go. The next start translates the shaders `
-    + "again and makes the pipelines again at the title's menu (about 14 minutes on an RX 7900 XTX), from the list of those the title asked for, which is kept. AMD's driver keeps its own cache.",
-  'Empty them', 'Keep them', () => { emptying = true; cacheSay = null; render(); post('emptyCaches'); });
+// Until the program says what each part weighs (library.js, libraryCaches).
+function cachesWait() {
+  return h('div', { class: 'card pane' }, h('div', { class: 'note', style: cachesError ? 'color:var(--warn)' : null }, cachesError || 'Looking at the caches…'));
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -4409,7 +4037,7 @@ function renderModal() {
   if (old) old.remove();
   if (!modal) return;
   const m = modal;
-  const box = m.kind === 'ask'
+  const box = m.kind === 'node' ? dialogBox(m) : m.kind === 'ask'
     ? h('div', { class: 'box', role: 'alertdialog', 'aria-modal': 'true' },
       h('div', { class: 'q selectable' }, m.text),
       h('div', { class: 'btnrow', style: 'justify-content:flex-end' },
@@ -4517,7 +4145,8 @@ function shoot(force) {
 // ---------------------------------------------------------------------------------------------
 // The exe's messages
 function onMessage(m) {
-  if (!m || typeof m !== 'object') return;
+  if (!m || typeof m !== 'object' || homeMessage(m) || careMessage(m)) return;
+  if (libraryMessage(m) || choicesMessage(m)) return;
   switch (m.kind) {
     case 'init': {
       init = m;
@@ -4584,12 +4213,14 @@ function onMessage(m) {
     case 'error':
       if (savesBusy) { savesBusy = false; render(); }
       if (startPending) { startPending = false; render(); }
+      if (logPack && logPack.busy) { logPack = { ok: false, text: m.text || '' }; render(); }
       toast(m.text || 'Something went wrong.');
       break;
     case 'facts': {
       facts = m.facts || null;
       factsError = '';
       factsAsked = false;
+      if (page === 'settings') libraryAsk('place');
       // A resolution this screen does not offer is left at the default, as launcher.ps1 does.
       if (facts && Array.isArray(facts.output) && !facts.output.some(o => o[0] === S.Output)) S.Output = SPEC.options.Output[0][0];
       if (planWanted && canPlan() && !planBusy) { planWanted = false; askPlan(); }
@@ -4720,6 +4351,10 @@ function onMessage(m) {
       render();
       break;
     }
+    case 'place':
+      place = m;
+      if (page === 'settings') render();
+      break;
     case 'picked':
       if (has(FOUND, m.key)) setChoice(m.key, m.path || '');
       break;
@@ -4770,7 +4405,7 @@ function onMessage(m) {
       render();
       break;
     case 'list':
-      modal = { kind: 'list', title: 'All settings', note: "Every setting play.ps1 would start with (play.ps1 -List): the preset's and these choices.", text: m.text || '' };
+      modal = { kind: 'list', title: 'All settings', note: "Every setting a start would use: the preset's and these choices.", text: m.text || '' };
       renderModal();
       break;
     case 'output':
@@ -4868,7 +4503,8 @@ function onMessage(m) {
       if (labAsked) post('labGet');
       if (picAsked) post('picGet');
       stopArmed = false;
-      last = { log: m.log, tail: m.tail || [], code: m.code, seconds: m.seconds, preload: !!m.preload, report: m.report || null, stoppedIn: m.stoppedIn || null };
+      last = { log: m.log, tail: m.tail || [], code: m.code, seconds: m.seconds, preload: !!m.preload, report: m.report || null, stoppedIn: m.stoppedIn || null,
+        exit: m.exit == null ? null : m.exit, why: m.why || null };
       // The launcher works out the best settings from the game just closed.
       if (!m.preload) afterGame();
       // Home's What's new goes once a game was played with this version.
@@ -5079,6 +4715,7 @@ function padActivate() {
 function padBack() {
   if (padPicker) { padClosePicker(); return; }
   if (modal) { closeModal(); return; }
+  if (closeSheet()) return;
   if (init && init.setup) return;
   const here = padHere();
   const nav = document.getElementById('nav');
@@ -5089,7 +4726,7 @@ function padBack() {
 
 function padTab(step) {
   if (padPicker || modal || (init && init.setup)) return;
-  const list = Object.keys(TABS).filter(p => !TABS[p].expert || expert);
+  const list = Object.keys(TABS).filter(p => (!TABS[p].expert || expert) && !TABS[p].away);
   const i = list.indexOf(page);
   go(list[(i + step + list.length) % list.length]);
   padFocus(document.getElementById('nav-' + page));
@@ -5112,7 +4749,7 @@ function padScroll(by) {
     const c = getComputedStyle(e);
     if (/(auto|scroll)/.test(c.overflowY) && e.scrollHeight > e.clientHeight + 1) break;
   }
-  if (!e || e === document.body) e = [...padScope().querySelectorAll('.scroll,.outtext,.picklist,.col.right,.changes,.tail,.list')].find(x => x.scrollHeight > x.clientHeight + 1);
+  if (!e || e === document.body) e = [...padScope().querySelectorAll('.scroll,.outtext,.picklist,.col.right,.tail,.list')].find(x => x.scrollHeight > x.clientHeight + 1);
   if (e) e.scrollTop += by;
 }
 
@@ -5213,6 +4850,12 @@ window.addEventListener('keydown', e => {
 }, true);
 window.addEventListener('wheel', () => padSet(false), { passive: true });
 
+// The launcher's logo (ui/logo.svg), then the functions kept in files of their own (main.rs page()).
+const LOGO = /*LOGO*/null;
+/*HOME*/
+/*CARE*/
+/*CHOICES*/
+/*LIBRARY*/
 if (view) view.addEventListener('message', e => onMessage(e.data));
 render();
 post('hello');

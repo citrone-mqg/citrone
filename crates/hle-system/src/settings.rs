@@ -18,11 +18,20 @@
 //! boundary before it makes the renderer's resources again
 //! (`hle_game::settings::When::Reset`).
 
+mod before;
+mod confirm;
+mod culprit;
 mod extra;
 mod file;
 mod look;
 mod menu;
+mod notes;
+mod pointer;
+mod reasons;
+mod saved;
+mod search;
 mod share;
+mod styles;
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -238,6 +247,7 @@ pub(super) fn menu_open() -> bool {
 
 pub(super) fn set_menu_open(open: bool) {
     MENU_OPEN.store(open, Ordering::Relaxed);
+    hle_gpu::playtime::set_menu(open);
 }
 
 #[cfg(test)]
@@ -550,6 +560,7 @@ fn ours_status(target: Target) -> String {
 }
 
 pub use extra::{set_by_menu, shader_heap_is};
+pub(crate) use pointer::heard as pointer_heard;
 
 /// The menu's own file beside the settings file (`menu::menu_file`).
 fn menu_path(settings: &Path) -> PathBuf {
@@ -1073,6 +1084,10 @@ pub fn load(path: PathBuf) {
         live: false,
         applied: false,
     });
+    if let Some(s) = state().as_mut() {
+        extra::give_sticks(s);
+        look::compact::begun(s);
+    }
     hle_gpu::on_alt_enter(alt_enter_switched);
     #[cfg(windows)]
     {

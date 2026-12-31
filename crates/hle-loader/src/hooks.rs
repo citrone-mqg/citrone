@@ -58,49 +58,49 @@ pub(crate) struct KnownEnd {
 }
 
 /// The ends of 1.0.2.1 whose cause is known: the table of
-/// `docs/troubleshooting-and-crashes.md` (section 3), one entry per heading
-/// there, so the crash report can say it where the user reads the address.
+/// `docs/troubleshooting-and-crashes.md` ("Crash addresses"), one entry per
+/// row there, so the crash report can say it where the user reads the address.
 /// A test holds the two to the same addresses.
 const KNOWN_ENDS: &[KnownEnd] = &[
     KnownEnd {
         rvas: &[0x3e42541],
         cause: "the game folder has no data\\ttdb\\graphics\\ttdb_graphics.ttpf (34,411,776 bytes), so the title's lookup in the graphics texture database fails as it enters the world",
-        what_helps: "restore that file from a complete game package, and check that game-dir.txt names the complete game folder",
+        what_helps: "put that file back from a complete copy of the game, and check in the launcher that the game folder is the complete one",
     },
     KnownEnd {
         rvas: &[0x247af2d],
         cause: "the title's check of its UI render-target pool, after `resolution` was set to an output size this build has no pool for",
-        what_helps: "delete the `resolution` line from data\\7952987A\\settings.ini, or pick one of the sizes F10 lists under Picture, Resolution",
+        what_helps: "choose another Resolution from the list, in the launcher or with F10",
     },
     KnownEnd {
         rvas: &[0x2473e88],
         cause: "the title's render-target alias pool is full: the render targets it needs at one step (rax) are more than the pool holds (rcx)",
-        what_helps: "lower the render size (`upscaler_mode = quality` or `balanced`), or set the [untested] quality options in settings.ini back to `default`",
+        what_helps: "choose a lower step in Upscaling, or put the launcher's Lab back to its defaults",
     },
     KnownEnd {
         rvas: &[0x2219650],
         cause: "when rdx and rdi are 0x882000: the Series S profile has no room for native 1920x1080 DLAA (`upscaler_mode = native`)",
-        what_helps: "set `upscaler_mode` to `quality` or `performance` in data\\7952987A\\settings.ini, or start with series-x.cmd",
+        what_helps: "choose another step in Upscaling, or the higher World detail",
     },
     KnownEnd {
         rvas: &[0x2237178, 0x2237320],
         cause: "the title could not mount its packages: appdata0.rpf is missing, damaged or renamed, or game_scarlett_master.exe is not in the folder of the .rpf files",
-        what_helps: "keep game_scarlett_master.exe in the same folder as appdata0.rpf and the other .rpf files, then run configure.cmd again",
+        what_helps: "keep game_scarlett_master.exe in the same folder as appdata0.rpf and the other .rpf files, then show the launcher that folder again",
     },
     KnownEnd {
         rvas: &[0x1ce6e13, 0x29defb1],
         cause: "an .rpf file of the game is cut short or filled with zeros (an interrupted copy or extraction can leave one at its full size)",
-        what_helps: "check the game's files again and copy the damaged .rpf files anew from your backup",
+        what_helps: "check the game's files in the launcher and copy the damaged .rpf files anew from your backup",
     },
     KnownEnd {
         rvas: &[0x4dcbc9d],
         cause: "the title could not set up the default playback device, went on without an audio output, and one of its audio command buffers filled",
-        what_helps: "set Spatial sound on the playback device once (Windows Settings, System, Sound, the device), then start again; say so in a report if play.log has `hook: audio mix lock not patched`",
+        what_helps: "set Spatial sound on the playback device once (Windows Settings, System, Sound, the device), then start again; say so in a report if the log has `hook: audio mix lock not patched`",
     },
     KnownEnd {
         rvas: &[0x2279daa],
         cause: "the title's own streaming deadlock check: it was paused for a scripted prestream while its stream pool was full, which happens when the pool's budget is far below what the title is sized for (6 GB and 8 GB cards, or a low `stream_budget`)",
-        what_helps: "set `stream_budget = default` in options.ini (never below the automatic value); on 6 GB and 8 GB cards start with series-s.cmd and lower Texture Detail in F10 instead",
+        what_helps: "put Streaming memory back to automatic (`stream_budget = default`); on 6 GB and 8 GB cards choose the lower World detail and lower Texture detail instead",
     },
     KnownEnd {
         rvas: &[0x2215c35, WATCHDOG_TRAP],
@@ -169,18 +169,23 @@ mod tests {
         }
     }
 
-    /// The addresses in the headings of section 3 of the troubleshooting
-    /// page (`### `+0x3e42541` — ...`, with `or` between two).
+    /// The addresses under "Crash addresses" on the troubleshooting page: the
+    /// first cell of each row of its table, with one address or more.
     fn documented() -> Vec<usize> {
         let page = include_str!("../../../docs/troubleshooting-and-crashes.md");
-        let mut rvas = Vec::new();
-        for heading in page.lines().filter(|l| l.starts_with("### `+0x")) {
-            let title = heading.split('\u{2014}').next().unwrap();
-            for part in title.split('`').filter_map(|p| p.strip_prefix("+0x")) {
-                rvas.push(usize::from_str_radix(part, 16).expect(heading));
-            }
-        }
-        rvas
+        let (_, section) = page
+            .split_once("\n## Crash addresses")
+            .expect("the page has the section");
+        section
+            .lines()
+            .skip(1)
+            .take_while(|line| !line.starts_with("## "))
+            .filter(|line| line.starts_with("| `0x"))
+            .filter_map(|row| row.split('|').nth(1))
+            .flat_map(|cell| cell.split('`'))
+            .filter_map(|part| part.strip_prefix("0x"))
+            .map(|hex| usize::from_str_radix(hex, 16).expect(hex))
+            .collect()
     }
 
     #[test]
@@ -194,11 +199,11 @@ mod tests {
         known.sort_unstable();
         assert!(
             documented.len() >= 12,
-            "the page's headings were not read: {documented:x?}"
+            "the page's table was not read: {documented:x?}"
         );
         assert_eq!(
             known, documented,
-            "an address is in KNOWN_ENDS or in docs/troubleshooting-and-crashes.md (section 3) but not in both"
+            "an address is in KNOWN_ENDS or in docs/troubleshooting-and-crashes.md (Crash addresses) but not in both"
         );
     }
 }

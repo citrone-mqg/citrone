@@ -1,4 +1,11 @@
-# Citrone
+<h1 align="center"><img src="docs/images/header.svg" width="100%" alt="Citrone. Freshly squeezed from source."></h1>
+
+<p align="center">
+<a href="https://github.com/citrone-mqg/citrone/releases/latest"><img src="docs/images/badge-version.svg" alt="Latest version"></a>
+<a href="LICENSE"><img src="docs/images/badge-license.svg" alt="License: GPL-3.0-or-later"></a>
+<a href="https://www.virustotal.com/gui/file/7ba94c6a6f572e745e88052d3f2ee49742a09048da13d0151756f346b515c53f"><img src="docs/images/badge-antivirus.svg" alt="Antivirus: 0 detections out of 62"></a>
+<a href="#install"><img src="docs/images/badge-source.svg" alt="Downloads: source only"></a>
+</p>
 
 **Console code, running natively on your PC.**
 
@@ -6,9 +13,9 @@ Citrone is a translation layer for Windows, tuned for AMD Radeon and Ryzen. The 
 your processor. Around it, Citrone provides the system services it expects, turns its graphics commands into Direct3D 12
 and recompiles its shaders for your card. Nothing is interpreted, and there is no virtual console in between.
 
-| 53 fps | 0 | 1 script | 0 programs to download |
+| 52 fps | 0 | 1 script | 0 programs to download |
 |:---:|:---:|:---:|:---:|
-| average over 21 minutes of play, 1440p, no generated frames | errors in the log of that match | you can read all of it, then it builds everything on your PC | only source code is here |
+| average over 21 minutes of play, menus and map left out, 1440p, no generated frames | errors in the log of that match | you can read all of it, then it builds everything on your PC | only source code is here |
 
 You need your own copy of the title: none of its files are in this repository.
 
@@ -20,30 +27,34 @@ You need your own copy of the title: none of its files are in this repository.
 - **One window for everything.** The launcher finds the game's folder, checks the PC, gets what is missing with one click
   and says in plain words what each setting does.
 - **Shaders before play, not during it.** Every one is made ahead at the first start, while a panel counts them and says
-  how long is left. In the long match below, 3 frames out of 68,000 took more than 50 ms.
+  how long is left. In the long match below, 4 frames out of 68,000 took more than 50 ms.
 - **Your saves are safe.** A page of its own with a history, backups and undo.
-- **Settings without leaving the game.** **F10** opens them over the picture, **F9** shows where each millisecond and each
-  gigabyte goes.
+- **Settings without leaving the game.** **F10** opens them at the left edge and leaves the game in view: find an option by
+  name, compare before and after, and a risky one goes back by itself. **F9** goes from the frame rate alone to one line to
+  a full panel that says what limits it.
 - **Nothing hidden.** No `.exe`, no `.dll`, no zip. The installer is a text file, printed in full on this page.
 
 ## Performance
 
-Three matches on the same PC, read from the engine's own logs. **Generated frames are not counted.**
+Three matches on the same PC, read from the engine's own logs. **Generated frames are not counted, and neither are menus,
+the map and loading**: they run at about twice the speed of the game and would raise every average.
 
 | | Long match | Short match | Citrone 1.0.0, built from this page |
 |---|---:|---:|---:|
-| Time in play | 21 min 28 s | 1 min 21 s | 50 s |
-| **Average** | **53 fps** | **65 fps** | **58 fps** |
+| Time in play | 21 min 38 s | 1 min 21 s | 46 s |
+| **Average** | **52 fps** | **65 fps** | **56 fps** |
 | Median | 54 fps | 65 fps | 57 fps |
-| 1% low | 28 fps | 48 fps | 37 fps |
-| 0.1% low | 16 fps | 31 fps | 26 fps |
+| 1% low | 27 fps | 48 fps | 38 fps |
+| 0.1% low | 15 fps | 31 fps | 31 fps |
 | Slowest five seconds | 32 fps | 64 fps | 49 fps |
-| Longest frame | 1.5 s, once | 36 ms | 51 ms |
+| Longest frame | 1.5 s, once | 36 ms | 34 ms |
 | Start to the title's menu | 15 s | 25 s | 22 s |
 | Errors in the log | 0 | 0 | 0 |
 
 **The PC.** Radeon RX 7900 XTX (24 GB), Ryzen 9 5900X, 32 GB of RAM, Windows 11, 2560x1440, HDR, FSR 4 at native
 resolution, ray-traced shadows on low, 2026-12-30 and 31. Options of the launcher's Lab were on: a new install has them off.
+
+![Frames per second over the long match: 52 on average over 21 minutes of play, menus and map left out](docs/images/fps-long-match.png)
 
 **How to read it.** The matches took different roads, so they are not a comparison between versions. Expect several frames
 a second of difference from one to the next, more in the dense parts of the city. The long match had one pause of 1.5 s
@@ -58,7 +69,12 @@ Citrone stands on an open-source project and on the work of its community ([Orig
 
 **The launcher**
 
-- Home with a list of what is missing and a button for each thing, checked before it is put in place.
+- One large button on Home that says what a click will do, with what is missing beside it and a button for each thing,
+  checked before it is put in place.
+- A search over every setting, and each row says what the engine really gets and why.
+- After a crash, the cause in plain words when it is known, and the repairs beside it.
+- Updates you can skip, and a way back to the version before.
+- Folders in one place: use another copy of the game, check its files, move Citrone to another disk, uninstall it.
 - Settings in plain words, each with its default and the hardware it is for.
 - Presets made from a scan of the card, the processor and the RAM, with one for PCs with 16 GB or less.
 - A Saves page that works like the game's own slots, with history, backups and undo.
@@ -83,9 +99,12 @@ Citrone stands on an open-source project and on the work of its community ([Orig
 - Far building lights that stay on at night.
 - A horizon that no longer waves.
 - Shorter shader forms, and saves written with no hitch, both as switches in the Lab.
-- F10 with its own colours and a Quit button, a resource counter on **F3**, and Italian.
+- The **F10** menu: mouse, keyboard or pad, search by name, three picture styles, stick curves and dead zones, and the
+  picture before and after your changes.
+- A counter on **F9** in three sizes, with the card's memory and the last minute's frames. Generated frames are never added in.
+- Italian everywhere.
 
-1,942 automated tests passed on the engine's last build (2026-12-30).
+2,265 automated tests passed on this version (2026-12-31).
 
 ## Install
 
@@ -102,8 +121,8 @@ known publisher: that is so for any script without a paid signature. Read it fir
 irm https://raw.githubusercontent.com/citrone-mqg/citrone/main/Install-Citrone.cmd -OutFile "$env:TEMP\Install-Citrone.cmd"; & "$env:TEMP\Install-Citrone.cmd"
 ```
 
-Either way it first shows what it will do, and does nothing until you press **Y**. On a Ryzen 9 5900X the build took
-three to five minutes; processors with fewer cores take longer. If it stops half-way, open it again: it goes on from there.
+Either way it first shows what it will do, and does nothing until you press **Y**; **F** picks another folder. On a Ryzen 9 5900X the build took
+three to five minutes; processors with fewer cores take longer. If the build stops half-way, open the file again: it goes on from there.
 
 ## What the installer does
 
@@ -113,7 +132,7 @@ three to five minutes; processors with fewer cores take longer. If it stops half
 |---|---|---|---|
 | 1 | It lists what is missing and what it will do, and asks | your PC | you |
 | 2 | It installs the build tools that are missing: Git, Rust, Microsoft's C++ tools with the Windows SDK | their makers, through `winget`, Microsoft's package manager, which shows their terms | `winget` compares each download's SHA-256 |
-| 3 | It downloads this source code into `%LOCALAPPDATA%\Programs\Citrone` | this repository, over https | Git's own hashes |
+| 3 | It downloads this source code into `%LOCALAPPDATA%\Programs\Citrone`, or the folder you picked | this repository, over https | Git's own hashes |
 | 4 | It builds the engine and the launcher there | the libraries of `Cargo.lock`, from crates.io | cargo compares each library's SHA-256 with the one in `Cargo.lock` |
 | 5 | It makes the desktop shortcut and opens the launcher | your PC | |
 
@@ -139,20 +158,21 @@ rem    1. says what it is about to do and asks: nothing happens before you press
 rem    2. gets the build tools that are missing with winget, Microsoft's own package manager
 rem    3. downloads the source code with Git, into %LOCALAPPDATA%\Programs\Citrone
 rem    4. builds it here with cargo (--locked: each library must match the SHA-256 kept in Cargo.lock)
-rem    5. makes a desktop shortcut and opens the launcher
+rem    5. makes a desktop shortcut and opens the launcher (its Settings move it or uninstall it)
 rem  It downloads no program of ours, hides nothing, leaves the antivirus and Windows' settings alone, and
-rem  starts nothing with Windows. Another folder: Install-Citrone.cmd "D:\Games\Citrone"
+rem  starts nothing with Windows. Another folder: press F when it asks, or Install-Citrone.cmd "D:\Games\Citrone"
 setlocal EnableExtensions DisableDelayedExpansion
 title Citrone
 set "SOURCE=https://github.com/citrone-mqg/citrone"
 set "DEST=%LOCALAPPDATA%\Programs\Citrone"
 if not "%~1"=="" set "DEST=%~f1"
-set "EXE=%DEST%\target\release\hle-launcher.exe"
-set "ENGINE=%DEST%\target\release\hle.exe"
 set "PF86=%ProgramFiles(x86)%"
 set "PATH=%PATH%;%ProgramFiles%\Git\cmd;%LOCALAPPDATA%\Programs\Git\cmd;%USERPROFILE%\.cargo\bin"
 
-rem  --- Already installed: only opened. It updates itself from its Updates page.
+rem  --- Already installed: only opened. It updates itself from its Update page.
+:place
+set "EXE=%DEST%\target\release\hle-launcher.exe"
+set "ENGINE=%DEST%\target\release\hle.exe"
 if exist "%EXE%" if exist "%ENGINE%" goto open
 
 rem  --- 1. What is missing, what will happen, and the question.
@@ -161,7 +181,7 @@ echo.
 echo   Citrone will be built on this PC from its source code.
 echo.
 echo     Source code   %SOURCE%
-echo     Folder        %DEST%
+for %%p in ("%DEST%") do echo     Folder        %%~p
 if defined NO_GIT  echo     To install    Git                     (winget: Git.Git)
 if defined NO_RUST echo     To install    Rust                    (winget: Rustlang.Rustup)
 if defined NO_CPP  echo     To install    Microsoft C++ tools     (winget: Microsoft.VisualStudio.2022.BuildTools)
@@ -169,7 +189,8 @@ if defined NO_CPP  echo                   Several GB. Windows asks for permissio
 echo.
 echo   Nothing has been changed so far.
 echo.
-choice /C YN /N /M "  Go on? [Y/N] "
+choice /C YNF /N /M "  Go on? [Y] yes  [N] no  [F] another folder "
+if errorlevel 3 goto folder
 if errorlevel 2 goto stopped
 if not errorlevel 1 goto stopped
 
@@ -184,13 +205,16 @@ if defined NO_GIT  goto notools
 if defined NO_RUST goto notools
 if defined NO_CPP  goto notools
 
-rem  --- 3. The source code. A folder left by an install that was cut short is taken up again.
+rem  --- 3. The source code. A build that was cut short is taken up again; half a download is not.
 :code
 echo.
 echo   Downloading the source code
+if exist "%DEST%\.git" if not exist "%DEST%\launcher\Cargo.toml" goto half
 if exist "%DEST%\.git" goto build
 git clone --branch main --single-branch "%SOURCE%" "%DEST%"
 if errorlevel 1 goto failed
+rem  This note lets the launcher move or uninstall this folder. A copy somebody downloaded by hand has none.
+> "%DEST%\.git\citrone-installer" echo Downloaded by Install-Citrone.cmd
 
 rem  --- 4. The build: the engine, then the launcher. The Rust version is the one in rust-toolchain.toml.
 :build
@@ -210,11 +234,23 @@ if not exist "%ENGINE%" goto failed
 rem  --- 5. The desktop shortcut and the launcher.
 powershell -NoProfile -Command "$s = (New-Object -ComObject WScript.Shell).CreateShortcut([Environment]::GetFolderPath('Desktop') + '\Citrone.lnk'); $s.TargetPath = $env:EXE; $s.WorkingDirectory = $env:DEST; $s.Save()"
 echo.
-echo   Installed in %DEST%
+for %%p in ("%DEST%") do echo   Installed in %%~p
 :open
 echo   Opening Citrone
 start "" /D "%DEST%" "%EXE%"
 exit /b 0
+
+rem  --- Another folder: Citrone gets a folder of its own inside the one written, unless that is named Citrone already.
+:folder
+echo.
+set "PICK="
+set /p "PICK=  Folder to install in: "
+if not defined PICK goto place
+set "PICK=%PICK:"=%"
+if not defined PICK goto place
+for %%p in ("%PICK%\.") do if /i "%%~nxp"=="Citrone" (set "DEST=%%~fp") else set "DEST=%%~fp\Citrone"
+for %%p in ("%DEST%") do set "DEST=%%~fp"
+goto place
 
 rem  --- What this PC lacks: NO_GIT, NO_RUST, NO_CPP (the 64-bit C++ tools, and a Windows SDK with dxc).
 :look
@@ -241,10 +277,17 @@ echo   A tool is still missing. If the C++ tools were there already without C++,
 echo   press Modify and tick "Desktop development with C++". Then open this file again.
 goto stopped
 
+:half
+echo.
+echo   This folder holds a download that did not finish, or something else that is not Citrone:
+for %%p in ("%DEST%") do echo   %%~p
+echo   Look inside. If it is an unfinished download, delete it and open this file again. If not, choose another folder.
+goto stopped
+
 :failed
 echo.
 echo   Not finished: the reason is in the lines above. Open this file again to go on from here, or delete
-echo   %DEST%
+for %%p in ("%DEST%") do echo   %%~p
 echo   to take away what was downloaded.
 :stopped
 echo.
@@ -258,17 +301,17 @@ exit /b 1
 **Check the file you downloaded.** Its SHA-256 has to be this one:
 
 ```text
-  SHA-256  9310561117431fe87c8689dcdc6b6aeca59287df618486d4ea96bf04662e137d
+  SHA-256  7ba94c6a6f572e745e88052d3f2ee49742a09048da13d0151756f346b515c53f
 ```
 
 ```powershell
 Get-FileHash "$env:TEMP\Install-Citrone.cmd"
 ```
 
-VirusTotal's report on this very file, 2026-12-31: [0 detections out of 61 engines](https://www.virustotal.com/gui/file/9310561117431fe87c8689dcdc6b6aeca59287df618486d4ea96bf04662e137d).
+VirusTotal's report on this very file, 2026-12-31: [0 detections out of 62 engines](https://www.virustotal.com/gui/file/7ba94c6a6f572e745e88052d3f2ee49742a09048da13d0151756f346b515c53f).
 
 **Check the source.** Everything that is built is in this repository. The commit your copy was built
-from is in the launcher's **Updates** page and on the first lines of the log.
+from is in the launcher's **Update** page and on the first lines of the log.
 
 **Do it by hand**, if you would rather not run a script. With Git, Rust and the C++ tools installed, these are the same
 steps:
@@ -292,17 +335,19 @@ cd ..
 | AMD's FSR files | AMD's FidelityFX SDK on GitHub (GPUOpen) | SHA-256 and AMD's digital signature |
 | NVIDIA's DLSS, NVIDIA cards only | NVIDIA's DLSS SDK on GitHub | SHA-256 and NVIDIA's digital signature |
 
-**What it changes on the PC.** Its folder, the desktop shortcut, and `%LOCALAPPDATA%\hle` (settings, caches, logs, saves
-and their backups). How to report a security problem: [SECURITY.md](SECURITY.md).
+**What it changes on the PC.** Its folder, the desktop shortcut, its line in Windows' installed apps (so that Windows can
+uninstall it), and `%LOCALAPPDATA%\hle` (settings, caches, logs, saves and their backups). How to report a security problem: [SECURITY.md](SECURITY.md).
 
 ## First start
 
 Open **Citrone** from the desktop. Point it at the folder of your copy of the title if it does not find it by itself,
-press **Get it** where Home says something is missing, then **Start**.
+press the button beside what Home says is missing, then **Play**.
 
 The first time, every shader is prepared while the title waits at its menu; a panel at the top counts them and says how
 long is left. On an RX 7900 XTX with a Ryzen 9 5900X that is about 24 minutes, and it happens again after a new graphics
 driver. Later starts load them from the disk.
+
+<p align="center"><img src="docs/images/loading.gif" width="640" alt="The preparation panel: shaders, pipelines and saving to disk, with a citrus slice that fills up"></p>
 
 **The guides**
 
@@ -325,7 +370,7 @@ driver's shader memory, but they are tested less. Any card needs DirectX ray tra
 Later starts take well under a minute.
 
 **Something does not work.** [The guide](docs/troubleshooting-and-crashes.md) goes by what you see on the screen. If it is not
-there, **Make the log pack** in the launcher and open an [issue](https://github.com/citrone-mqg/citrone/issues).
+there, press **Problem** in the launcher, make the log pack and open an [issue](https://github.com/citrone-mqg/citrone/issues).
 
 ## Updates and removal
 
@@ -335,8 +380,12 @@ and builds it, after you confirm; if a step fails, the version you had stays.
 **Versions** are `1.0.0`, `1.0.1`, `1.0.2` and so on, the last number growing by one each time. The number is in
 [VERSION](VERSION), what changed in [CHANGELOG.md](CHANGELOG.md).
 
-**To remove it**, close it and delete `%LOCALAPPDATA%\Programs\Citrone` and the desktop shortcut. Your saves and settings
-are in `%LOCALAPPDATA%\hle`: delete that too only if you do not want them. Git, Rust and the C++ tools are uninstalled
+**To move it**, open **Settings**, **Folders** in the launcher and press **Move**. It is copied first, then opened from
+there; the old folder goes only after that.
+
+**To remove it**, press **Uninstall** in **Settings**, or in Windows' installed apps. By hand it is the same: close it, delete
+`%LOCALAPPDATA%\Programs\Citrone` and the desktop shortcut. Your saves and settings stay in `%LOCALAPPDATA%\hle`: delete
+that too only if you do not want them. The game's own files are never touched. Git, Rust and the C++ tools are uninstalled
 from Windows' installed apps, if nothing else uses them.
 
 ## Names

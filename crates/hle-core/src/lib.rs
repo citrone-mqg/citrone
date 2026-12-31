@@ -10,6 +10,7 @@ pub mod config;
 pub mod i18n;
 pub mod logging;
 pub mod pad;
+pub mod palette;
 pub mod policy;
 pub mod runinfo;
 pub mod switch;

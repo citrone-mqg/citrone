@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Something is not working and you have not looked it up yet
+    url: https://github.com/citrone-mqg/citrone/blob/main/docs/troubleshooting-and-crashes.md
+    about: The usual problems, what they look like and what fixes them.
+  - name: A security problem
+    url: https://github.com/citrone-mqg/citrone/security/advisories/new
+    about: Please do not open a public issue for it. This form is private.

@@ -1,0 +1,45 @@
+name: How it runs on my PC
+description: Your card, your settings, your frame rate. Good news is useful too.
+labels: [results]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        The numbers are in the launcher, on the card of the last match. Menus, the map and loading are already left out.
+  - type: input
+    id: card
+    attributes:
+      label: Graphics card
+      placeholder: Radeon RX 7800 XT, 16 GB
+    validations:
+      required: true
+  - type: input
+    id: pc
+    attributes:
+      label: Processor and memory
+      placeholder: Ryzen 7 7800X3D, 32 GB
+    validations:
+      required: true
+  - type: input
+    id: settings
+    attributes:
+      label: Resolution, preset, frame generation
+      placeholder: 2560x1440, Balanced, no generated frames
+    validations:
+      required: true
+  - type: input
+    id: fps
+    attributes:
+      label: Average and 1% low
+      placeholder: 61 fps, 41 fps, 18 minutes in play
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Citrone version
+      placeholder: 1.0.1
+  - type: textarea
+    id: notes
+    attributes:
+      label: Anything odd?

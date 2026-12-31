@@ -1,0 +1,78 @@
+name: Something goes wrong
+description: A crash, a freeze, a wrong picture, a slow game, a launcher that does not do what it says.
+labels: [problem]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Three things make a report quick to fix: what you saw, your PC, and the **log pack**.
+        In the launcher: **Problem**, at the foot of the side bar, then **Make the log pack**. It takes your user name and folders out of the logs by itself.
+  - type: dropdown
+    id: what
+    attributes:
+      label: What happens?
+      options:
+        - It does not install or build
+        - The launcher does not open or stops
+        - The game does not start
+        - The game closes by itself
+        - The game freezes
+        - The picture is wrong
+        - It is slower than it should be
+        - Controller, mouse or keyboard
+        - Sound
+        - Saves
+        - Something else
+    validations:
+      required: true
+  - type: textarea
+    id: story
+    attributes:
+      label: Tell it as it happened
+      description: What you were doing, what you expected, what you saw. A picture or a short video says a lot.
+      placeholder: I was driving on the highway at night, opened the map, and when I closed it the picture stayed black.
+    validations:
+      required: true
+  - type: dropdown
+    id: often
+    attributes:
+      label: How often?
+      options:
+        - Every time
+        - Often
+        - It happened once
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Citrone version
+      description: At the bottom of the launcher's side bar.
+      placeholder: 1.0.1
+    validations:
+      required: true
+  - type: input
+    id: card
+    attributes:
+      label: Graphics card and driver
+      placeholder: Radeon RX 7900 XTX, driver 26.12.1
+    validations:
+      required: true
+  - type: input
+    id: pc
+    attributes:
+      label: Processor and memory
+      placeholder: Ryzen 9 5900X, 32 GB
+  - type: textarea
+    id: pack
+    attributes:
+      label: Log pack
+      description: Drag the zip here. Without it most crashes cannot be found.
+  - type: checkboxes
+    id: checked
+    attributes:
+      label: Before you send it
+      options:
+        - label: I use my own copy of the game, and I am not asking where to get one.
+          required: true
+        - label: I tried once with the settings of the preset, no Lab option and no mod.

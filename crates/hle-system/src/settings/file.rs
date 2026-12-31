@@ -172,14 +172,24 @@ pub(super) fn when_localized(when: When) -> String {
     }
 }
 
+/// Why a change waits for the next start ([`When::Start`]), in the menu's language.
 fn localize_start_reason(why: &str) -> &str {
-    let key = match why {
+    start_reason_key(why).map_or(why, hle_core::i18n::text)
+}
+
+/// The message key of a reason; with `.short` after it, that of the same in a few words, for a row.
+pub(super) fn start_reason_key(why: &str) -> Option<&'static str> {
+    Some(match why {
         "the title makes its window and back buffers at this size once, at start" => "setting.start_reason.resolution",
         "no hook of the condition of the settings manager's update" => "setting.start_reason.no_update_hook",
         "neither DLSS nor FSR is there, or no hook of the title's frame reset" => "setting.start_reason.no_upscaler_or_reset",
-        _ => return why,
-    };
-    hle_core::i18n::text(key)
+        "host GPU upload buffers are chosen once at device startup" => "setting.start_reason.upload_buffers",
+        "the title takes the value while it runs, but draws with it only once its renderer's resources are made again" => {
+            "setting.start_reason.renderer_again"
+        }
+        "the experimental HUD frame reset is unavailable" => "setting.start_reason.no_hud_reset",
+        _ => return None,
+    })
 }
 
 /// The file as it is written when there is none: every option at its
@@ -251,6 +261,18 @@ mod tests {
 
         let commented = File::parse("\u{FEFF}; The settings\n[picture]\n");
         assert_eq!(commented.strays().count(), 0);
+    }
+
+    #[test]
+    fn every_reason_to_wait_for_the_next_start_has_its_words() {
+        for s in SETTINGS {
+            if let When::Start(why) = s.when {
+                let key = start_reason_key(why).unwrap_or(why);
+                for key in [key.to_owned(), format!("{key}.short")] {
+                    assert!(hle_core::i18n::lookup(&key).is_some(), "{}: {key}", s.key);
+                }
+            }
+        }
     }
 
     #[test]

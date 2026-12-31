@@ -40,6 +40,12 @@ use std::time::{Duration, Instant};
 use super::Shader;
 use super::host::{GraphicsState, HostPipeline};
 
+/// What a card is drawn with: the performance counter's own drawing (`crate::overlay`'s), read a
+/// second time here because it is private to the counter's modules.
+#[allow(clippy::duplicate_mod)]
+#[path = "../overlay/painted/canvas.rs"]
+mod canvas;
+
 /// What a host pipeline is made from, and the host pipeline once made.
 pub(crate) struct Pending {
     shaders: Vec<Arc<Shader>>,
@@ -389,7 +395,7 @@ impl Pending {
 
     /// Whether it is one of the title's large programs ([`BIG_PROGRAM`]): a
     /// compute pipeline the driver takes seconds to compile, counted apart on
-    /// the wait card ([`wait_card::panel`]).
+    /// the wait card ([`wait_card::card`]).
     fn big(&self) -> bool {
         self.computes() && self.cost() >= BIG_PROGRAM
     }
@@ -2308,10 +2314,17 @@ fn progress() {
         let mut making: VecDeque<(Instant, u64)> = VecDeque::new();
         let mut title: Option<(&'static str, &'static str, Instant)> = None;
         let mut said = [false; GROUPS];
+        // The time left as the card words it, and since when ([`wait_card::held`]); the shaders
+        // translated and the pipelines whose blob was there already when the batch began.
+        let mut told: Option<(String, Instant)> = None;
+        let mut translated_from = super::KEPT[2].load(Ordering::Relaxed);
+        let mut batch_passed_from = super::blobs::PASSED_OVER.load(Ordering::Relaxed);
+        // The pipelines made since the start, and when that last changed or none was left
+        // ([`wait_card::stuck`]).
+        let mut last_made = (FINISHED.load(Ordering::Relaxed), Instant::now());
         let mut empty_since: Option<Instant> = None;
-        // What the panel shows: in our look its words alone (part done and time left), so that it is
-        // drawn anew about a hundred times, not at each pipeline made.
-        let mut shown: Option<(u64, u64, bool)> = None;
+        // What the panel shows: it is drawn anew only when that changes.
+        let mut shown: Option<Shown> = None;
         // (when, made of the batch then), over the last [`PACE_WINDOW`]:
         // the pace and the time left the panel shows.
         let mut pace: VecDeque<(Instant, u64)> = VecDeque::new();
@@ -2322,8 +2335,9 @@ fn progress() {
         let mut in_play_making = false;
         let mut in_play_rebuild = false;
         let mut done_still_since: Option<Instant> = None;
-        // Since when the "Applying settings" panel shows ([`applying_shown`]).
+        // Since when the "Applying settings" panel shows ([`applying_shown`]), and that panel.
         let mut applying: Option<Instant> = None;
+        let mut applying_card: Option<wait_card::Card> = None;
         // The card of what is made and not on the disk yet ([`saving_look`]).
         let mut saving: Option<Saving> = None;
         loop {
@@ -2369,7 +2383,11 @@ fn progress() {
                 }
             }
             let waiting = WAITING.load(Ordering::Relaxed);
-            let made = FINISHED.load(Ordering::Relaxed).saturating_sub(batch_from);
+            let finished = FINISHED.load(Ordering::Relaxed);
+            if waiting == 0 || finished != last_made.0 {
+                last_made = (finished, Instant::now());
+            }
+            let made = finished.saturating_sub(batch_from);
             let of = made + waiting;
             let compiled = super::blobs::MADE.load(Ordering::Relaxed).saturating_sub(batch_made_from);
             let loaded = super::blobs::LOADED.load(Ordering::Relaxed).saturating_sub(batch_loaded_from);
@@ -2434,6 +2452,12 @@ fn progress() {
                     // its upscaler after its pipelines): the panel stays, at 100 %, over the
                     // picture shown again, until the title shows one or [`DONE_KEPT`] has passed.
                     let now = Instant::now();
+                    if done_still_since.is_none()
+                        && let Some(Shown::Card(card)) = &mut shown
+                    {
+                        card.finish();
+                        crate::overlay::show_painted_at_top(wait_card::painter(card.clone()));
+                    }
                     let since = *done_still_since.get_or_insert(now);
                     if keep_done_panel(shown.is_some(), crate::host::still_bar(), crate::host::title_still(now), now - since) {
                         if let Some(host) = crate::host::host() {
@@ -2449,8 +2473,19 @@ fn progress() {
                     if (shown.is_none() || applying.is_some()) && applying_shown(crate::host::still_bar(), still, recent) {
                         if applying.is_none() {
                             applying = Some(now);
+                            applying_card = None;
                             covered(&mut saving);
-                            crate::overlay::show_at_top(applying_panel());
+                            if !wait_card::on() {
+                                crate::overlay::show_at_top(applying_panel());
+                            }
+                        }
+                        // (The title stands still: its bar may move.)
+                        if wait_card::on() {
+                            let card = wait_card::applying(wait_card::slide(crate::host::now_ms()));
+                            if applying_card.as_ref() != Some(&card) {
+                                crate::overlay::show_painted_at_top(wait_card::painter(card.clone()));
+                                applying_card = Some(card);
+                            }
                         }
                         if let Some(host) = crate::host::host() {
                             host.present_again();
@@ -2474,6 +2509,9 @@ fn progress() {
                     eta = None;
                     batch_made_from = super::blobs::MADE.load(Ordering::Relaxed);
                     batch_loaded_from = super::blobs::LOADED.load(Ordering::Relaxed);
+                    batch_passed_from = super::blobs::PASSED_OVER.load(Ordering::Relaxed);
+                    translated_from = super::KEPT[2].load(Ordering::Relaxed);
+                    told = None;
                     groups_from = group_counts();
                     making.clear();
                     title = None;
@@ -2518,10 +2556,10 @@ fn progress() {
                 units_left: GROUP_UNITS_LEFT[g].load(Ordering::Relaxed) as f64,
                 prior_s: wait_card::PRIOR_S[g],
             });
-            let slow = [Group::Large, Group::Mesh].map(|g| wait_card::Slow {
-                made: work[g as usize].made,
-                left: GROUP_WAITING[g as usize].load(Ordering::Relaxed),
-                now: GROUP_NOW[g as usize].load(Ordering::Relaxed),
+            let groups: [wait_card::Part; GROUPS] = std::array::from_fn(|g| wait_card::Part {
+                made: work[g].made,
+                left: GROUP_WAITING[g].load(Ordering::Relaxed),
+                now: GROUP_NOW[g].load(Ordering::Relaxed),
             });
             making.push_back((now, GROUP_NOW.iter().map(|n| n.load(Ordering::Relaxed)).sum()));
             while making.front().is_some_and(|(at, _)| now.duration_since(*at) > PACE_WINDOW) {
@@ -2538,7 +2576,8 @@ fn progress() {
                 Some(left) => wait_card::eta_told(eta, age, made >= of, left, after_eta),
                 None => wait_card::eta_after(eta, age, made, of, rate, after_eta),
             };
-            for (i, slow) in slow.iter().enumerate() {
+            // (The first two: the large programs and the mesh pipelines.)
+            for (i, slow) in groups.iter().enumerate().take(Group::Mesh as usize + 1) {
                 if slow.left == 0 && slow.made > 0 && !said[i] {
                     said[i] = true;
                     let busy_s = format_args!("{:.1}", work[i].busy_s);
@@ -2573,34 +2612,49 @@ fn progress() {
                 super::TRANSLATING_NOW.load(Ordering::Relaxed),
                 super::blobs::in_driver_now(),
             );
-            let title_key = wait_card::steady(&mut title, doing, now);
-            // (Ours: keyed by the words shown; the classic panel by the count.)
+            let listed = LISTED_QUEUED.load(Ordering::Relaxed);
+            let title_key = wait_card::steady(&mut title, wait_card::title(doing, hold, listed, made, of), now);
+            // (Ours: drawn anew when what it shows changes; the classic panel with the count.)
             let key = if wait_card::on() {
-                let (words, title_words, [large_line, mesh_line]) = wait_card::words(title_key, made, of, per_s, left_s, slow);
-                let h = [words.as_str(), title_words, large_line.as_str(), mesh_line.as_str()]
-                    .iter()
-                    .flat_map(|s| s.bytes().chain(std::iter::once(0)))
-                    .fold(0u64, |h, b| h.wrapping_mul(31).wrapping_add(u64::from(b)));
-                (h, 0, loading_cache)
+                // A rebuild in play lasts seconds, and they are told.
+                let words = left_s.map(|s| if hold { wait_card::say_left(s) } else { wait_card::say_seconds_left(s) });
+                let facts = wait_card::Facts {
+                    title: title_key,
+                    hold,
+                    listed,
+                    made,
+                    of,
+                    groups,
+                    translated: super::KEPT[2].load(Ordering::Relaxed).saturating_sub(translated_from),
+                    translating: super::TRANSLATING_NOW.load(Ordering::Relaxed),
+                    queued: super::blobs::queued_writes(),
+                    refused: super::blobs::failed_writes(),
+                    kept: loaded + super::blobs::PASSED_OVER.load(Ordering::Relaxed).saturating_sub(batch_passed_from),
+                    compiled,
+                    per_s,
+                    told: wait_card::held(&mut told, words, now),
+                    stuck: wait_card::stuck(now.saturating_duration_since(last_made.1)),
+                    // Nothing moves while the player plays.
+                    slide: (hold || crate::host::title_still(now)).then(|| wait_card::slide(crate::host::now_ms())),
+                };
+                Shown::Card(wait_card::card(&facts, crate::overlay::wait_detail()))
             } else {
-                (made, of, loading_cache)
+                Shown::Counts(made, of, loading_cache)
             };
             if !(hold || in_play_rebuild) {
                 if crate::host::still_bar() {
                     saving_look(&mut saving, super::blobs::queued_writes(), super::blobs::failed_writes(), None, now);
                 }
-            } else if shown != Some(key) {
+            } else if shown.as_ref() != Some(&key) {
                 covered(&mut saving);
                 if shown.is_none() {
                     tracing::info!(made, of, hold, "pipelines: the progress panel shown at the top of the picture");
                 }
+                match &key {
+                    Shown::Card(card) => crate::overlay::show_painted_at_top(wait_card::painter(card.clone())),
+                    Shown::Counts(..) => crate::overlay::show_at_top(progress_panel(made, of, loading_cache, rate)),
+                }
                 shown = Some(key);
-                let panel = if wait_card::on() {
-                    wait_card::panel(title_key, made, of, per_s, left_s, slow)
-                } else {
-                    progress_panel(made, of, loading_cache, rate)
-                };
-                crate::overlay::show_at_top(panel);
             }
             // The title shows no picture while it waits for them: its last one again, under the panel.
             if in_play_rebuild && shown.is_some() && crate::host::title_still(now) {
@@ -2628,6 +2682,20 @@ pub(super) const CLOSING_FROM: u64 = 200;
 /// How long the card says that all is saved.
 const SAVED_KEPT: Duration = Duration::from_secs(3);
 
+/// What [`progress`] shows while pipelines are made: the counts of the classic panel, or our card.
+#[derive(PartialEq)]
+enum Shown {
+    Counts(u64, u64, bool),
+    Card(wait_card::Card),
+}
+
+/// The card of [`saving_look`]: rows of text (`HLE_UI=classic`), or ours.
+#[derive(PartialEq)]
+enum SavingCard {
+    Text(crate::overlay::Panel),
+    Painted(wait_card::Card),
+}
+
 /// The card of what is made and still being written to the disk ([`saving_look`]).
 struct Saving {
     /// The most entries queued while it showed: its bar's whole.
@@ -2638,8 +2706,10 @@ struct Saving {
     failed: u64,
     /// Since when none is queued.
     saved: Option<Instant>,
+    /// The time left as the card words it, and since when ([`wait_card::held`]).
+    told: Option<(String, Instant)>,
     /// The card as last shown: drawn anew only when it says something else.
-    card: Option<crate::overlay::Panel>,
+    card: Option<SavingCard>,
 }
 
 /// What the card says of the entries still queued for the disk.
@@ -2685,7 +2755,7 @@ fn saving_look(saving: &mut Option<Saving>, queued: u64, failed: u64, closing: O
     }
     let s = saving.get_or_insert_with(|| {
         tracing::info!(queued, closing = closing.is_some(), "pipelines: made ones still to be written to the disk, the card says so");
-        Saving { from: queued, failed, pace: VecDeque::new(), saved: None, card: None }
+        Saving { from: queued, failed, pace: VecDeque::new(), saved: None, told: None, card: None }
     });
     if says == SavingSays::Left {
         s.saved = None;
@@ -2703,12 +2773,35 @@ fn saving_look(saving: &mut Option<Saving>, queued: u64, failed: u64, closing: O
         (secs >= PACE_AFTER.as_secs_f64() && then > queued).then(|| (then - queued) as f64 / secs)
     });
     let left = if says == SavingSays::Saved { 0 } else { queued };
-    let card = wait_card::saving_panel(closing, s.from, left, per_s, SAYS_END_NOW.load(Ordering::Acquire));
+    let end_now = SAYS_END_NOW.load(Ordering::Acquire);
+    let card = if wait_card::on() {
+        let words = wait_card::saving_left_s(closing, left, per_s).map(wait_card::say_seconds_left);
+        SavingCard::Painted(wait_card::saving_card(
+            &wait_card::SavingFacts {
+                closing: closing.is_some(),
+                end_now,
+                from: s.from,
+                left,
+                refused,
+                all_made: LISTED_QUEUED.load(Ordering::Relaxed)
+                    && WAITING.load(Ordering::Relaxed) == 0
+                    && super::TRANSLATING_NOW.load(Ordering::Relaxed) == 0,
+                per_s,
+                told: wait_card::held(&mut s.told, words, now),
+            },
+            crate::overlay::wait_detail(),
+        ))
+    } else {
+        SavingCard::Text(wait_card::saving_panel(closing, s.from, left, per_s, end_now))
+    };
     if s.card.as_ref() != Some(&card) {
         if closing.is_some() {
             crate::overlay::top_in_middle();
         }
-        crate::overlay::show_at_top(card.clone());
+        match &card {
+            SavingCard::Text(panel) => crate::overlay::show_at_top(panel.clone()),
+            SavingCard::Painted(card) => crate::overlay::show_painted_at_top(wait_card::painter(card.clone())),
+        }
         s.card = Some(card);
     }
 }
@@ -2754,7 +2847,7 @@ fn applying_report() -> bool {
     hle_core::logging::report_on(&ON, "HLE_APPLYING_REPORT")
 }
 
-/// "Applying settings", in our look's wait card: the words alone, no count (nothing is counted).
+/// "Applying settings" as rows of text (`HLE_UI=classic`): the words alone, nothing is counted.
 fn applying_panel() -> crate::overlay::Panel {
     use crate::overlay::{Band, Panel, Row, Span, Tone};
     const COLUMNS: u16 = 54;
@@ -2854,20 +2947,24 @@ fn progress_panel(made: u64, of: u64, loading_cache: bool, rate: Option<f64>) ->
     .fit(COLUMNS)
 }
 
-/// The wait for the pipelines in our look: what is being done in two words ("Compiling pipelines",
-/// "Loading pipelines", "Translating shaders"), then set apart by spaces only the count, the pace a
-/// second and the time left ("Compiling pipelines   1,425 / 89,529   52/s   ~19 min"), a bar in
-/// our accent (ice while loading what was prepared before); under it, for a batch with large
-/// programs, their count ("Large programs (slow)   37 / 783   24 now") and their own bar.
-/// `HLE_UI=classic` shows the panel as before.
+/// The wait for the pipelines in our look: a small card with what is being done in two words, the
+/// time left and three steps, always in this order: shaders, pipelines (with the two slow kinds
+/// under them) and saved to disk, each with its count ("1,425 / 89,529   24 now") and its bar, or a
+/// check mark once nothing of it is left. A total that is not known is not written: its bar has a
+/// piece that moves instead. How much is said: [`WaitDetail`]. The card is decided here ([`card`],
+/// [`saving_card`]) and painted off the present ([`painter`]). `HLE_UI=classic` shows the panels of
+/// text as before.
 mod wait_card {
     use std::sync::atomic::{AtomicU8, Ordering::Relaxed};
+    use std::time::{Duration, Instant};
 
-    use crate::overlay::{Band, Panel, Row, Span, Tone};
+    use hle_core::i18n;
+    use hle_core::palette::{self, Rgb};
+
+    use super::canvas::{self, Canvas, Ink};
+    use crate::overlay::{Band, Painter, Panel, Row, Span, Tone, WaitDetail};
 
     const COLUMNS: u16 = 54;
-    const BRACE: [u8; 3] = [0xFF, 0x7A, 0x2F];
-    const GHIACCIO: [u8; 3] = [0x6C, 0xC4, 0xE8];
 
     static SWITCH: AtomicU8 = AtomicU8::new(0);
 
@@ -2883,35 +2980,17 @@ mod wait_card {
         }
     }
 
-    /// A slow group of the batch (the large programs, the mesh pipelines: [`super::Group`]): made,
-    /// left to make, and being made now.
+    /// A kind of pipeline in the batch ([`super::Group`]): made, left to make, and being made now.
     #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-    pub(super) struct Slow {
+    pub(super) struct Part {
         pub(super) made: u64,
         pub(super) left: u64,
         pub(super) now: u64,
     }
 
-    /// The slow groups' lines, in the order of [`Slow`]s given: their label and their colour, apart
-    /// from the accent, the ice and each other (violet, mint).
-    const SLOW_ROWS: [(&str, [u8; 3]); 2] =
-        [("overlay.wait.big", [0xB4, 0x8C, 0xFF]), ("overlay.wait.mesh", [0x5E, 0xD6, 0xA0])];
-
-    /// The line on the right ("25,120 / 60,619   52/s   ~6 min"), the title (what is being done,
-    /// in two words, [`doing`] as [`steady`] shows it), and each slow group's line
-    /// ("37 / 783   24 now", [`big_count`]), empty for a group the batch has none of.
-    pub(super) fn words(
-        title: &'static str,
-        made: u64,
-        of: u64,
-        per_s: Option<f64>,
-        left_s: Option<f64>,
-        slow: [Slow; 2],
-    ) -> (String, &'static str, [String; 2]) {
-        let language = hle_core::i18n::language();
-        let lines = slow.map(|g| if g.made + g.left > 0 { big_count(g, language) } else { String::new() });
-        (count(made, of, per_s, left_s, language), hle_core::i18n::text(title), lines)
-    }
+    /// The kinds' names, in [`super::Group`]'s order: the first two are the slow ones.
+    const PARTS: [&str; super::GROUPS] =
+        ["overlay.wait.big", "overlay.wait.mesh", "overlay.wait.compute", "overlay.wait.graphics"];
 
     /// One group's work in the batch ([`seconds_left`]): made, the workers' seconds they took,
     /// their units ([`super::Pending::units`]) made and left, and what a unit cost before any is
@@ -2997,6 +3076,16 @@ mod wait_card {
         }
     }
 
+    /// The title at the hold with nothing in the queue: the list of earlier runs still being read,
+    /// or all made; else `doing` ([`doing`]).
+    pub(super) fn title(doing: &'static str, hold: bool, listed: bool, made: u64, of: u64) -> &'static str {
+        match (hold && made >= of, listed) {
+            (true, false) => "overlay.wait.reading",
+            (true, true) if of > 0 => "overlay.wait.ready",
+            _ => doing,
+        }
+    }
+
     /// How long another title must hold before it is shown: the workers go from one step to the
     /// next many times a second, and the title would flicker.
     pub(super) const STEADY: std::time::Duration = std::time::Duration::from_secs(1);
@@ -3016,17 +3105,6 @@ mod wait_card {
             s.0 = s.1;
         }
         s.0
-    }
-
-    /// A slow group's count: made of the batch's, and how many are being made while some are left
-    /// ("37 / 783   24 now").
-    pub(super) fn big_count(big: Slow, language: &str) -> String {
-        let mut line = format!("{} / {}", grouped(big.made, language), grouped(big.made + big.left, language));
-        if big.left > 0 && big.now > 0 {
-            line.push_str(GAP);
-            line.push_str(&hle_core::i18n::format("overlay.wait.big_now", &[&grouped(big.now, language)]));
-        }
-        line
     }
 
     /// The time left the card shows: from a batch's [`ETA_AFTER`] on, told again at each look and
@@ -3112,7 +3190,7 @@ mod wait_card {
         (made * u64::from(u16::MAX)).checked_div(of).map_or(u16::MAX, |v| v as u16)
     }
 
-    /// The card of what is made and still being written to the disk ([`super::saving_look`]): the
+    /// [`saving_card`] as rows of text (`HLE_UI=classic`): the
     /// title and the count of those written, the pace and the time left over a bar in the ice of
     /// what is kept; under it that the player can play but not close the game yet or, `closing`,
     /// that it closes by itself, in that time at the latest: no longer one is said. `end_now`: and
@@ -3130,8 +3208,7 @@ mod wait_card {
             (false, 0) => ("overlay.wait.saved", None),
             (false, _) => ("overlay.wait.saving", Some("overlay.wait.saving_note")),
         };
-        let most = closing.map_or(f64::INFINITY, |c| c.as_secs_f64());
-        let left_s = per_s.filter(|r| *r > 0.0).map(|r| (left as f64 / r).min(most));
+        let left_s = saving_left_s(closing, left, per_s);
         let written = from.saturating_sub(left);
         let count = count(written, from, per_s, left_s, hle_core::i18n::language());
         let count_w = hle_core::i18n::display_width(&count) as u16;
@@ -3140,10 +3217,10 @@ mod wait_card {
                 band: Band::Plain,
                 spans: vec![
                     Span { column: 0, text: hle_core::i18n::text(title).into(), tone: Tone::Text },
-                    Span { column: COLUMNS.saturating_sub(count_w), text: count, tone: Tone::Rgb(GHIACCIO) },
+                    Span { column: COLUMNS.saturating_sub(count_w), text: count, tone: Tone::Rgb(palette::ICE) },
                 ],
             },
-            Row { band: Band::Meter { parts: vec![(filled(written, from), GHIACCIO)], mark: None, thick: 3 }, spans: Vec::new() },
+            Row { band: Band::Meter { parts: vec![(filled(written, from), palette::ICE)], mark: None, thick: 3 }, spans: Vec::new() },
         ];
         let at_once = (closing.is_some() && end_now).then_some(("overlay.wait.closing_now", Tone::Text));
         for (note, tone) in note.map(|n| (n, Tone::Dim)).into_iter().chain(at_once) {
@@ -3157,48 +3234,651 @@ mod wait_card {
     /// that it does not move about in the middle of the picture while it counts.
     const CLOSING_COLUMNS: u16 = 62;
 
-    /// The card: the title and the count over the batch's bar, and for each slow group the batch has
-    /// ([`SLOW_ROWS`]) its line and a thinner bar under it, in a colour of its own.
-    pub(super) fn panel(
-        title: &'static str,
-        made: u64,
-        of: u64,
-        per_s: Option<f64>,
-        left_s: Option<f64>,
-        slow: [Slow; 2],
-    ) -> Panel {
-        let loading = title == "overlay.wait.loading";
-        let (count, title, lines) = words(title, made, of, per_s, left_s, slow);
-        let count_w = hle_core::i18n::display_width(&count) as u16;
-        let colour = if loading { GHIACCIO } else { BRACE };
-        let mut rows = vec![
-            Row {
-                band: Band::Plain,
-                spans: vec![
-                    Span { column: 0, text: title.into(), tone: Tone::Text },
-                    Span { column: COLUMNS.saturating_sub(count_w), text: count, tone: Tone::Rgb(colour) },
-                ],
-            },
-            Row { band: Band::Meter { parts: vec![(filled(made, of), colour)], mark: None, thick: 3 }, spans: Vec::new() },
-        ];
-        for ((line, group), (label, colour)) in lines.into_iter().zip(slow).zip(SLOW_ROWS) {
-            if line.is_empty() {
-                continue;
-            }
-            let line_w = hle_core::i18n::display_width(&line) as u16;
-            rows.push(Row {
-                band: Band::Plain,
-                spans: vec![
-                    Span { column: 0, text: hle_core::i18n::text(label).into(), tone: Tone::Rgb(colour) },
-                    Span { column: COLUMNS.saturating_sub(line_w), text: line, tone: Tone::Rgb(colour) },
-                ],
-            });
-            rows.push(Row {
-                band: Band::Meter { parts: vec![(filled(group.made, group.made + group.left), colour)], mark: None, thick: 2 },
-                spans: Vec::new(),
-            });
+    /// The seconds the `left` entries take the disk at `per_s` a second, no more than the run still
+    /// has where it is `closing`; none while there is no pace.
+    pub(super) fn saving_left_s(closing: Option<Duration>, left: u64, per_s: Option<f64>) -> Option<f64> {
+        let most = closing.map_or(f64::INFINITY, |c| c.as_secs_f64());
+        per_s.filter(|r| *r > 0.0 && left > 0).map(|r| (left as f64 / r).min(most))
+    }
+
+    /// The time left at the hold: whole minutes, then that less than one is left.
+    pub(super) fn say_left(secs: f64) -> String {
+        if secs < 60.0 { i18n::text("overlay.wait.under_minute").to_owned() } else { say_seconds_left(secs) }
+    }
+
+    /// The time left where it is a matter of seconds: "~18 s left".
+    pub(super) fn say_seconds_left(secs: f64) -> String {
+        i18n::format("overlay.wait.left", &[&super::say_seconds(secs)])
+    }
+
+    /// How long the time left stands before it says another one.
+    pub(super) const TOLD_KEPT: Duration = Duration::from_secs(3);
+
+    /// The words of the time left to show, for the `new` ones: those shown before (`state`, and
+    /// since when) until they have stood for [`TOLD_KEPT`]. None at once when there is no time.
+    pub(super) fn held(state: &mut Option<(String, Instant)>, new: Option<String>, now: Instant) -> Option<String> {
+        let Some(new) = new else {
+            *state = None;
+            return None;
+        };
+        let stands = |(old, at): &(String, Instant)| *old == new || now.saturating_duration_since(*at) < TOLD_KEPT;
+        if !state.as_ref().is_some_and(stands) {
+            *state = Some((new, now));
         }
-        Panel { columns: COLUMNS, rows }.fit(COLUMNS)
+        state.as_ref().map(|s| s.0.clone())
+    }
+
+    /// How long nothing is finished before the card says so and tells no time: past the longest a
+    /// single program has taken a driver (183 s).
+    const STUCK_AFTER: Duration = Duration::from_secs(200);
+
+    /// The minutes nothing was finished in, from [`STUCK_AFTER`] on.
+    pub(super) fn stuck(idle: Duration) -> Option<u64> {
+        (idle >= STUCK_AFTER).then(|| idle.as_secs() / 60)
+    }
+
+    /// The places of the piece that moves in a bar whose total is not known, and how long it stands
+    /// at each.
+    const PLACES: u64 = 16;
+    const PLACE_MS: u64 = 250;
+
+    /// Where that piece is at `ms`.
+    pub(super) fn slide(ms: u64) -> u8 {
+        (ms / PLACE_MS % PLACES) as u8
+    }
+
+    /// Where a step is.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub(super) enum State {
+        /// Not begun.
+        Waits,
+        /// Under way: its share in thousandths, none while its total is not known.
+        Under(Option<u16>),
+        /// Nothing of it is left.
+        Done,
+        /// The disk refused some of it.
+        Refused,
+    }
+
+    /// A line of the card: a step, or a kind of pipeline under the second one (`part`).
+    #[derive(Clone, Debug, PartialEq)]
+    pub(super) struct Step {
+        pub(super) name: &'static str,
+        pub(super) part: bool,
+        pub(super) state: State,
+        /// "1,425 / 89,529", and the widest it gets while its total stands.
+        pub(super) count: String,
+        room: String,
+        /// "24 now", or nothing.
+        pub(super) now: String,
+        colour: Rgb,
+    }
+
+    /// The card as it shows: painted anew only when one of these changes.
+    #[derive(Clone, Debug, PartialEq)]
+    pub(super) struct Card {
+        detail: WaitDetail,
+        /// In the middle of the picture, where the run ends.
+        large: bool,
+        pub(super) title: &'static str,
+        /// The time left, or why none is told (`stuck`: nothing is finished any more).
+        pub(super) told: String,
+        pub(super) stuck: bool,
+        /// Pipelines (or entries) a second ([`WaitDetail::Full`]).
+        pub(super) rate: String,
+        /// The mark's parts filled, of [`TENTHS`].
+        pub(super) tenths: u8,
+        /// The one bar and its share ([`WaitDetail::Minimal`]).
+        pub(super) whole: State,
+        pub(super) percent: Option<u64>,
+        pub(super) steps: Vec<Step>,
+        /// Under the steps; `true` for what the player must see.
+        pub(super) notes: Vec<(String, bool)>,
+        /// Where the piece that moves is, if a bar has one and nothing is played meanwhile.
+        slide: Option<u8>,
+    }
+
+    impl Card {
+        /// The pipelines are all made, and nothing is left to look at them for: the card says so.
+        /// (What the disk still has to write stays as it was.)
+        pub(super) fn finish(&mut self) {
+            self.title = i18n::text("overlay.wait.ready");
+            (self.told, self.stuck, self.rate) = (String::new(), false, String::new());
+            (self.tenths, self.percent, self.whole) = (TENTHS, Some(100), State::Done);
+            // (The last step is the disk's.)
+            let made = self.steps.len().saturating_sub(1);
+            for step in &mut self.steps[..made] {
+                step.state = State::Done;
+                step.now = String::new();
+                if !step.room.is_empty() {
+                    step.count = step.room.clone();
+                }
+            }
+        }
+    }
+
+    /// What is known of the batch at one look.
+    pub(super) struct Facts {
+        /// The title's key ([`title`], held by [`steady`]).
+        pub(super) title: &'static str,
+        /// The title is held at its menu for them.
+        pub(super) hold: bool,
+        /// The list of earlier runs is queued: the total stands.
+        pub(super) listed: bool,
+        pub(super) made: u64,
+        pub(super) of: u64,
+        /// By [`super::Group`].
+        pub(super) groups: [Part; super::GROUPS],
+        /// Shaders translated (or read from their cache) in this batch, and being translated now.
+        pub(super) translated: u64,
+        pub(super) translating: u64,
+        /// Entries still to be written, and those the disk refused since the start.
+        pub(super) queued: u64,
+        pub(super) refused: u64,
+        /// Pipelines the disk had from before, and those compiled, in this batch.
+        pub(super) kept: u64,
+        pub(super) compiled: u64,
+        pub(super) per_s: Option<f64>,
+        /// The time left in words ([`held`]).
+        pub(super) told: Option<String>,
+        /// [`stuck`].
+        pub(super) stuck: Option<u64>,
+        pub(super) slide: Option<u8>,
+    }
+
+    /// The part done in thousandths, never the whole: that is [`State::Done`]'s.
+    fn thousandths(done: u64, of: u64) -> u16 {
+        (done * 1000).checked_div(of).map_or(0, |v| v.min(990) as u16)
+    }
+
+    /// The part done in percent: 99 at most until `all` is done.
+    pub(super) fn percent(done: u64, of: u64, all: bool) -> u64 {
+        if all { 100 } else { u64::from(thousandths(done, of)) / 10 }
+    }
+
+    /// The mark's parts: a citrus slice's.
+    const TENTHS: u8 = 10;
+
+    /// How many of them are filled: the last one only when `all` is done.
+    pub(super) fn tenths(done: u64, of: u64, all: bool) -> u8 {
+        if all { TENTHS } else { (thousandths(done, of) / 100) as u8 }
+    }
+
+    fn per_second(per_s: Option<f64>, language: &str) -> String {
+        per_s
+            .filter(|r| r.is_finite() && *r >= 0.5)
+            .map_or_else(String::new, |r| format!("{}/s", grouped(r.round() as u64, language)))
+    }
+
+    fn done_of(done: u64, of: u64, language: &str) -> String {
+        format!("{} / {}", grouped(done, language), grouped(of, language))
+    }
+
+    fn step(name: &'static str, state: State, colour: Rgb) -> Step {
+        Step { name: i18n::text(name), part: false, state, count: String::new(), room: String::new(), now: String::new(), colour }
+    }
+
+    /// The card at one look while pipelines are made.
+    pub(super) fn card(f: &Facts, detail: WaitDetail) -> Card {
+        let language = i18n::language();
+        let now = |n: u64| match n {
+            0 => String::new(),
+            n => i18n::format("overlay.wait.big_now", &[&grouped(n, language)]),
+        };
+        // (A shader is translated for a pipeline that waits for it: with none of those left, and
+        // the list whole, none of these is.)
+        let made = f.listed && f.of > 0 && f.made >= f.of;
+        let translated = made && f.translating == 0;
+        let saved = made && f.queued == 0 && f.refused == 0;
+        let all = translated && saved;
+        let under = |done: bool, begun: bool, share: Option<u16>| match (done, begun) {
+            (true, _) => State::Done,
+            (_, true) => State::Under(share),
+            _ => State::Waits,
+        };
+        let share = f.listed.then(|| thousandths(f.made, f.of));
+        let mut steps = Vec::new();
+        if detail != WaitDetail::Minimal {
+            // How many shaders the queue needs is not known: only those done.
+            let mut shaders = step(
+                "overlay.wait.step.shaders",
+                under(translated, f.translated + f.translating > 0, None),
+                palette::ACCENT,
+            );
+            if f.translated > 0 {
+                shaders.count = grouped(f.translated, language);
+            }
+            shaders.now = now(f.translating);
+            steps.push(shaders);
+
+            let loading = f.title == "overlay.wait.loading";
+            let mut pipelines = step(
+                "overlay.wait.step.pipelines",
+                under(made, f.of > 0 || !f.listed, share),
+                if loading { palette::ICE } else { palette::ACCENT },
+            );
+            if f.listed && f.of > 0 {
+                pipelines.count = done_of(f.made, f.of, language);
+                pipelines.room = done_of(f.of, f.of, language);
+            } else if f.made > 0 {
+                pipelines.count = grouped(f.made, language);
+            }
+            pipelines.now = now(if made { 0 } else { f.groups.iter().map(|g| g.now).sum() });
+            steps.push(pipelines);
+
+            // The two slow kinds, or all of them; not one the batch has none of.
+            let kinds = if detail == WaitDetail::Full { super::GROUPS } else { 2 };
+            for (g, name) in f.groups.iter().zip(PARTS).take(kinds) {
+                let of = g.made + g.left;
+                if of == 0 {
+                    continue;
+                }
+                let state = under(
+                    f.listed && g.left == 0,
+                    g.made + g.now > 0,
+                    f.listed.then(|| thousandths(g.made, of)),
+                );
+                let mut part = step(name, state, palette::ZEST);
+                part.part = true;
+                if f.listed {
+                    part.count = done_of(g.made, of, language);
+                    part.room = done_of(of, of, language);
+                } else {
+                    part.count = grouped(g.made, language);
+                }
+                part.now = now(if g.left > 0 { g.now } else { 0 });
+                steps.push(part);
+            }
+
+            let mut disk = step(
+                "overlay.wait.step.saved",
+                if f.refused > 0 { State::Refused } else { under(saved, f.queued + f.compiled > 0, None) },
+                palette::ICE,
+            );
+            if f.refused > 0 {
+                disk.count = i18n::format("overlay.wait.refused", &[&grouped(f.refused, language)]);
+            } else if f.queued > 0 {
+                disk.count = i18n::format("overlay.wait.to_write", &[&grouped(f.queued, language)]);
+            }
+            steps.push(disk);
+        }
+
+        let mut notes = Vec::new();
+        let full = detail == WaitDetail::Full;
+        if full && f.kept + f.compiled > 0 {
+            let said = [grouped(f.kept, language), grouped(f.compiled, language)];
+            notes.push((i18n::format("overlay.wait.kept", &[&said[0], &said[1]]), false));
+        }
+        if f.hold && !made && detail != WaitDetail::Minimal {
+            notes.push((i18n::text("overlay.wait.cpu").to_owned(), false));
+            notes.push((i18n::text("overlay.wait.keeps").to_owned(), false));
+            if full && f.compiled > f.kept {
+                notes.push((i18n::text("overlay.wait.first").to_owned(), false));
+            }
+        }
+
+        let told = match (f.stuck, &f.told) {
+            _ if f.made >= f.of => String::new(),
+            (Some(minutes), _) => i18n::format("overlay.wait.stuck", &[&minutes]),
+            (None, Some(told)) => told.clone(),
+            (None, None) => i18n::text("overlay.wait.estimating").to_owned(),
+        };
+        let minimal = detail == WaitDetail::Minimal;
+        let whole = if minimal { under(all, true, share) } else { State::Waits };
+        Card {
+            detail,
+            large: false,
+            title: i18n::text(f.title),
+            told,
+            stuck: f.stuck.is_some() && f.made < f.of,
+            rate: if full && !made { per_second(f.per_s, language) } else { String::new() },
+            tenths: if minimal || !f.listed { 0 } else { tenths(f.made, f.of, all) },
+            whole,
+            percent: (minimal && f.listed && f.of > 0).then(|| percent(f.made, f.of, all)),
+            slide: f.slide.filter(|_| whole == State::Under(None) || steps.iter().any(|s| s.state == State::Under(None))),
+            steps,
+            notes,
+        }
+    }
+
+    /// What is known at one look at what is still to be written ([`super::saving_look`]).
+    pub(super) struct SavingFacts {
+        /// The run ends when they are written.
+        pub(super) closing: bool,
+        /// Asked to end once more: how to do it at once is said.
+        pub(super) end_now: bool,
+        /// The most entries queued while the card showed, those left, and those the disk refused.
+        pub(super) from: u64,
+        pub(super) left: u64,
+        pub(super) refused: u64,
+        /// No pipeline waits and no shader is being translated.
+        pub(super) all_made: bool,
+        pub(super) per_s: Option<f64>,
+        pub(super) told: Option<String>,
+    }
+
+    /// The card of what is made and still being written to the disk: the same three steps, the first
+    /// two done, and what the player can do meanwhile; once none is left, that all is saved.
+    pub(super) fn saving_card(f: &SavingFacts, detail: WaitDetail) -> Card {
+        let language = i18n::language();
+        let (title, note) = match (f.closing, f.left) {
+            (true, _) => ("overlay.wait.closing", Some("overlay.wait.closing_note")),
+            (false, 0) => ("overlay.wait.saved", None),
+            (false, _) => ("overlay.wait.saving", Some("overlay.wait.saving_note")),
+        };
+        let written = f.from.saturating_sub(f.left).saturating_sub(f.refused);
+        let saved = f.left == 0 && f.refused == 0;
+        let state = match (saved, f.left) {
+            (true, _) => State::Done,
+            (false, 0) => State::Refused,
+            _ => State::Under(Some(thousandths(written, f.from))),
+        };
+        let minimal = detail == WaitDetail::Minimal;
+        let mut steps = Vec::new();
+        if !minimal {
+            // (Where the run ends some may be left unmade: no mark for them.)
+            let before = if f.all_made { State::Done } else { State::Waits };
+            steps.push(step("overlay.wait.step.shaders", before, palette::ACCENT));
+            steps.push(step("overlay.wait.step.pipelines", before, palette::ACCENT));
+            let mut disk = step("overlay.wait.step.saved", state, palette::ICE);
+            disk.count = done_of(written, f.from, language);
+            disk.room = done_of(f.from, f.from, language);
+            steps.push(disk);
+        }
+        let mut notes = Vec::new();
+        if f.refused > 0 {
+            notes.push((i18n::format("overlay.wait.refused", &[&grouped(f.refused, language)]), true));
+        }
+        notes.extend(note.map(|n| (i18n::text(n).to_owned(), false)));
+        if f.closing && f.end_now {
+            notes.push((i18n::text("overlay.wait.closing_now").to_owned(), true));
+        }
+        let all = saved && f.all_made;
+        Card {
+            detail,
+            large: f.closing,
+            title: i18n::text(title),
+            told: match &f.told {
+                _ if f.left == 0 => String::new(),
+                Some(told) => told.clone(),
+                None => i18n::text("overlay.wait.estimating").to_owned(),
+            },
+            stuck: false,
+            rate: if detail == WaitDetail::Full && f.left > 0 { per_second(f.per_s, language) } else { String::new() },
+            tenths: if minimal { 0 } else { tenths(written, f.from, all) },
+            whole: if minimal { state } else { State::Waits },
+            percent: minimal.then(|| percent(written, f.from, saved)),
+            steps,
+            notes,
+            slide: None,
+        }
+    }
+
+    /// "Applying settings": nothing is counted, so its bar only says that it goes on.
+    pub(super) fn applying(slide: u8) -> Card {
+        Card {
+            detail: WaitDetail::Minimal,
+            large: false,
+            title: i18n::text("overlay.wait.applying"),
+            told: String::new(),
+            stuck: false,
+            rate: String::new(),
+            tenths: 0,
+            whole: State::Under(None),
+            percent: None,
+            steps: Vec::new(),
+            notes: Vec::new(),
+            slide: Some(slide),
+        }
+    }
+
+    // The card's measures, in pixels of a picture 1440 rows high.
+    /// Its width, and that of the smallest amount, unless its words need more.
+    const ACROSS: f32 = 456.0;
+    const ACROSS_MINIMAL: f32 = 340.0;
+    const PAD: f32 = 14.0;
+    const RADIUS: f32 = 10.0;
+    /// The mark's size, and the room it takes with what follows.
+    const MARK: f32 = 32.0;
+    const MARK_ROOM: f32 = 44.0;
+    const STEP_HIGH: f32 = 20.0;
+    const PART_HIGH: f32 = 17.0;
+    const NOTE_HIGH: f32 = 13.0;
+    /// Before a step's name, for the sign of its state; a kind's name is further in.
+    const SIGN: f32 = 18.0;
+    const PART_IN: f32 = 10.0;
+    /// Between two columns, and the least a bar keeps.
+    const BETWEEN: f32 = 10.0;
+    const BAR_LEAST: f32 = 44.0;
+    /// The least pixels a unit has, for a picture of few rows, and how much larger the card is in the
+    /// middle of the picture.
+    const LEAST: f32 = 0.88;
+    const LARGER: f32 = 1.5;
+    /// How solid its ground is over the game.
+    const SOLID: f32 = 0.94;
+
+    /// A painter for the overlay that paints `card`.
+    pub(super) fn painter(card: Card) -> Painter {
+        std::sync::Arc::new(move |width: u32, height: u32| {
+            let c = paint(&card, (width, height));
+            Some((c.w, c.h, straight(&c.px)))
+        })
+    }
+
+    /// Premultiplied RGBA bytes as straight-alpha pixels; a clear one has the ground's colour, which
+    /// shows where the picture is copied and not blended.
+    fn straight(px: &[u8]) -> Vec<[u8; 4]> {
+        let [r, g, b] = palette::CARD;
+        px.chunks_exact(4)
+            .map(|p| match p[3] {
+                0 => [r, g, b, 0],
+                a => {
+                    let un = |c: u8| ((u32::from(c) * 255 + u32::from(a) / 2) / u32::from(a)).min(255) as u8;
+                    [un(p[0]), un(p[1]), un(p[2]), a]
+                }
+            })
+            .collect()
+    }
+
+    fn name_ink(s: &Step) -> Ink {
+        let colour = match s.state {
+            State::Under(_) | State::Refused => palette::TEXT,
+            State::Done => palette::SOFT,
+            State::Waits => palette::MUTE,
+        };
+        if s.part { Ink::word(10.5, palette::MUTE) } else { Ink::word(12.0, colour) }
+    }
+
+    fn count_ink(s: &Step) -> Ink {
+        let colour = if s.state == State::Refused { palette::WARN } else if s.part { palette::SOFT } else { palette::TEXT };
+        Ink::figure(if s.part { 11.0 } else { 12.5 }, colour)
+    }
+
+    /// The card painted for an output of this size.
+    pub(super) fn paint(card: &Card, (width, height): (u32, u32)) -> Canvas {
+        let minimal = card.detail == WaitDetail::Minimal;
+        let larger = if card.large { LARGER } else { 1.0 };
+        let least = if minimal { ACROSS_MINIMAL } else { ACROSS };
+        let k = ((height as f32 / 1440.0).max(LEAST) * larger).min(width as f32 * 0.9 / least);
+        let wide = |ink: Ink, text: &str| if text.is_empty() { 0.0 } else { canvas::width(k, ink, text) };
+
+        let title = Ink::word(14.0, palette::TEXT);
+        let told = Ink::word(11.0, if card.stuck { palette::WARN } else { palette::SOFT });
+        let share = Ink::figure(14.0, palette::TEXT);
+        let rate = Ink::figure(12.0, palette::SOFT);
+        let now = Ink::figure(11.0, palette::MUTE);
+        let percent = card.percent.map(|p| format!("{p}%")).unwrap_or_default();
+
+        // The columns: the names, the bars in what is left, the counts and what is made now. (The
+        // last two have the room of their widest, so that no figure moves the bars.)
+        let widest = |of: &dyn Fn(&Step) -> f32| card.steps.iter().map(of).fold(0.0, f32::max);
+        let names = SIGN + widest(&|s: &Step| wide(name_ink(s), s.name) + if s.part { PART_IN } else { 0.0 });
+        let counts = widest(&|s: &Step| wide(count_ink(s), &s.count).max(wide(count_ink(s), &s.room)));
+        let counting = card.steps.iter().any(|s| !s.now.is_empty());
+        let nows = widest(&|s: &Step| wide(now, &s.now)).max(if counting {
+            wide(now, &i18n::format("overlay.wait.big_now", &[&"00"]))
+        } else {
+            0.0
+        });
+        let nows = if nows > 0.0 { nows + BETWEEN } else { 0.0 };
+        let table = if card.steps.is_empty() { 0.0 } else { names + BETWEEN + BAR_LEAST + BETWEEN + counts + nows };
+        let head = if minimal {
+            let right = wide(share, &percent) + wide(told, &card.told);
+            wide(title, card.title) + right + 2.0 * BETWEEN + 6.0
+        } else {
+            MARK_ROOM + wide(title, card.title).max(wide(told, &card.told)) + BETWEEN + wide(rate, &card.rate)
+        };
+        let inner = (least - 2.0 * PAD).max(table).max(head).ceil();
+
+        let note = |strong: bool| Ink::word(10.0, if strong { palette::TEXT } else { palette::MUTE });
+        let notes: Vec<(String, bool)> = card
+            .notes
+            .iter()
+            .flat_map(|(text, strong)| canvas::wrapped(k, note(*strong), text, inner).into_iter().map(move |l| (l, *strong)))
+            .collect();
+
+        let head_high = if minimal { 18.0 + 6.0 + 5.0 } else { MARK };
+        let steps_high: f32 = card.steps.iter().map(|s| if s.part { PART_HIGH } else { STEP_HIGH }).sum();
+        let steps_high = if card.steps.is_empty() { 0.0 } else { steps_high + 5.0 };
+        let notes_high = if notes.is_empty() { 0.0 } else { notes.len() as f32 * NOTE_HIGH + 4.0 };
+        let mut c = Canvas::new(inner + 2.0 * PAD, 2.0 * PAD + head_high + steps_high + notes_high - 3.0, k);
+        c.card(RADIUS, palette::CARD, SOLID);
+        c.halo = 0.25;
+        let right = PAD + inner;
+
+        let mut y = PAD - 1.0;
+        if minimal {
+            c.text(PAD, y + 8.0, title, card.title);
+            c.text_to(right, y + 8.0, told, &card.told);
+            let gap = if card.told.is_empty() { 0.0 } else { wide(told, &card.told) + BETWEEN };
+            c.text_to(right - gap, y + 8.0, share, &percent);
+            bar(&mut c, (PAD, y + 23.0, inner, 5.0), card.whole, card.slide, palette::ACCENT);
+        } else {
+            slice(&mut c, PAD + MARK / 2.0, y + MARK / 2.0, MARK / 2.0, card.tenths);
+            // (With no time to tell, the title alone in the middle.)
+            let lines = if card.told.is_empty() { MARK / 2.0 } else { 8.0 };
+            c.text(PAD + MARK_ROOM, y + lines, title, card.title);
+            c.text(PAD + MARK_ROOM, y + 25.0, told, &card.told);
+            c.text_to(right, y + 8.0, rate, &card.rate);
+        }
+        y += head_high + if card.steps.is_empty() { 0.0 } else { 5.0 };
+
+        let bars = (PAD + names + BETWEEN, right - nows - counts - BETWEEN);
+        for s in &card.steps {
+            let high = if s.part { PART_HIGH } else { STEP_HIGH };
+            let mid = y + high / 2.0;
+            let x = PAD + if s.part { PART_IN } else { 0.0 };
+            sign(&mut c, x + 6.0, mid, s.state, if s.part { 0.8 } else { 1.0 });
+            c.text(x + SIGN, mid, name_ink(s), s.name);
+            if matches!(s.state, State::Under(_)) {
+                let thick = if s.part { 3.0 } else { 5.0 };
+                bar(&mut c, (bars.0, mid - thick / 2.0, bars.1 - bars.0, thick), s.state, card.slide, s.colour);
+            }
+            c.text_to(right - nows, mid, count_ink(s), &s.count);
+            c.text_to(right, mid, now, &s.now);
+            y += high;
+        }
+        y += if notes.is_empty() { 0.0 } else { 4.0 };
+        for (text, strong) in &notes {
+            c.text(PAD, y + NOTE_HIGH / 2.0, note(*strong), text);
+            y += NOTE_HIGH;
+        }
+        c
+    }
+
+    /// A bar in the box `x`, `y`, `w`, `h`: the part done, or, while its total is not known, a piece
+    /// at one of [`PLACES`].
+    fn bar(c: &mut Canvas, (x, y, w, h): (f32, f32, f32, f32), state: State, slide: Option<u8>, colour: Rgb) {
+        c.round(x, y, w, h, h / 2.0, palette::DEEP, 1.0);
+        let (from, to) = match (state, slide) {
+            (State::Done, _) => (0.0, 1.0),
+            (State::Under(Some(share)), _) => (0.0, f32::from(share) / 1000.0),
+            (State::Under(None), Some(at)) => {
+                const PIECE: f32 = 0.25;
+                let from = f32::from(at) / (PLACES - 1) as f32 * (1.0 - PIECE);
+                (from, from + PIECE)
+            }
+            _ => return,
+        };
+        let long = (to - from) * w;
+        if long * c.k >= 1.0 {
+            // (No shorter than it is high, or its ends would not be round.)
+            let long = long.max(h);
+            c.round((x + from * w).min(x + w - long), y, long, h, h / 2.0, colour, 1.0);
+        }
+    }
+
+    /// The sign of a step's state around (`x`, `mid`): a check mark, a dot, or a ring.
+    fn sign(c: &mut Canvas, x: f32, mid: f32, state: State, size: f32) {
+        let mut dot = |r: f32, colour: Rgb| c.round(x - r, mid - r, 2.0 * r, 2.0 * r, r, colour, 1.0);
+        match state {
+            State::Waits => {
+                dot(3.5 * size, palette::EDGE);
+                dot(2.3 * size, palette::CARD);
+            }
+            State::Under(_) => dot(3.0 * size, palette::ACCENT),
+            State::Refused => dot(3.5 * size, palette::WARN),
+            State::Done => {
+                let at = |dx: f32, dy: f32| (x + dx * size, mid + dy * size);
+                stroke(c, at(-4.5, 0.2), at(-1.4, 3.4), 0.95 * size, palette::OK);
+                stroke(c, at(-1.4, 3.4), at(4.8, -3.6), 0.95 * size, palette::OK);
+            }
+        }
+    }
+
+    /// `colour` at `alpha` over one pixel of the picture.
+    fn put(c: &mut Canvas, x: i32, y: i32, colour: Rgb, alpha: f32) {
+        if alpha <= 0.0 || x < 0 || y < 0 || x >= c.w as i32 || y >= c.h as i32 {
+            return;
+        }
+        let a = alpha.min(1.0);
+        let i = ((y as u32 * c.w + x as u32) * 4) as usize;
+        let [r, g, b] = colour;
+        for (p, v) in c.px[i..i + 4].iter_mut().zip([r, g, b, u8::MAX]) {
+            *p = (f32::from(v) * a + f32::from(*p) * (1.0 - a)).round() as u8;
+        }
+    }
+
+    /// A line from `a` to `b` with round ends, `half` units to either side.
+    fn stroke(c: &mut Canvas, a: (f32, f32), b: (f32, f32), half: f32, colour: Rgb) {
+        let k = c.k;
+        let ((ax, ay), (bx, by), half) = ((a.0 * k, a.1 * k), (b.0 * k, b.1 * k), half * k);
+        let (dx, dy) = (bx - ax, by - ay);
+        let long = (dx * dx + dy * dy).max(1e-6);
+        let reach = half + 1.0;
+        for y in (ay.min(by) - reach).floor() as i32..=(ay.max(by) + reach).ceil() as i32 {
+            for x in (ax.min(bx) - reach).floor() as i32..=(ax.max(bx) + reach).ceil() as i32 {
+                let (px, py) = (x as f32 + 0.5 - ax, y as f32 + 0.5 - ay);
+                let along = ((px * dx + py * dy) / long).clamp(0.0, 1.0);
+                let off = (px - along * dx).hypot(py - along * dy) - half;
+                put(c, x, y, colour, 0.5 - off);
+            }
+        }
+    }
+
+    /// The mark: a slice of citrus around (`x`, `y`), its first `filled` parts of [`TENTHS`] in the
+    /// accent, clockwise from the top.
+    fn slice(c: &mut Canvas, x: f32, y: f32, r: f32, filled: u8) {
+        const PART: f32 = std::f32::consts::TAU / TENTHS as f32;
+        let k = c.k;
+        let (cx, cy, r) = (x * k, y * k, r * k);
+        let rind = (r * 0.11).max(1.0);
+        let outer = r - rind - (r * 0.08).max(1.0);
+        let (inner, gap) = (r * 0.12, (r * 0.05).max(0.5));
+        for py in (cy - r).floor() as i32..=(cy + r).ceil() as i32 {
+            for px in (cx - r).floor() as i32..=(cx + r).ceil() as i32 {
+                let (dx, dy) = (px as f32 + 0.5 - cx, py as f32 + 0.5 - cy);
+                let from = dx.hypot(dy);
+                put(c, px, py, palette::ZEST, 0.5 - (from - r).max(r - rind - from));
+                let turn = dx.atan2(-dy).rem_euclid(std::f32::consts::TAU) / PART;
+                let part = turn.floor();
+                let side = (turn - part).min(part + 1.0 - turn) * PART;
+                let off = (from - outer).max(inner - from).max(gap - from * side.sin());
+                let colour = if (part as u8) < filled { palette::ACCENT } else { palette::EDGE };
+                let solid = if (part as u8) < filled { 1.0 } else { 0.35 };
+                put(c, px, py, colour, (0.5 - off).clamp(0.0, 1.0) * solid);
+            }
+        }
     }
 }
 
@@ -4956,6 +5636,23 @@ mod tests {
             "overlay.wait.translating",
             "overlay.wait.big",
             "overlay.wait.big_now",
+            "overlay.wait.mesh",
+            "overlay.wait.compute",
+            "overlay.wait.graphics",
+            "overlay.wait.reading",
+            "overlay.wait.ready",
+            "overlay.wait.step.shaders",
+            "overlay.wait.step.pipelines",
+            "overlay.wait.step.saved",
+            "overlay.wait.to_write",
+            "overlay.wait.refused",
+            "overlay.wait.left",
+            "overlay.wait.under_minute",
+            "overlay.wait.stuck",
+            "overlay.wait.cpu",
+            "overlay.wait.keeps",
+            "overlay.wait.kept",
+            "overlay.wait.first",
         ] {
             assert!(hle_core::i18n::lookup(key).is_some(), "{key} has no words");
         }
@@ -4976,39 +5673,374 @@ mod tests {
         assert_eq!(wait_card::steady(&mut state, "overlay.wait.translating", t0 + ms(1750)), "overlay.wait.translating");
     }
 
-    #[test]
-    fn the_wait_card_counts_the_large_programs_apart() {
-        let big = wait_card::Slow { made: 37, left: 746, now: 24 };
-        let now = hle_core::i18n::format("overlay.wait.big_now", &[&"24"]);
-        assert_eq!(wait_card::big_count(big, "en"), format!("37 / 783   {now}"));
-        assert_eq!(wait_card::big_count(wait_card::Slow { made: 1200, left: 0, now: 0 }, "it"), "1.200 / 1.200");
-        // None being made now: the count alone.
-        assert_eq!(wait_card::big_count(wait_card::Slow { made: 37, left: 746, now: 0 }, "en"), "37 / 783");
-        // A batch with none: no line and two rows; with some, their line and bar under the batch's.
-        let none = [wait_card::Slow::default(); 2];
-        let (_, _, lines) = wait_card::words("overlay.wait.compiling", 5, 335, None, None, none);
-        assert!(lines.iter().all(String::is_empty));
-        assert_eq!(wait_card::panel("overlay.wait.compiling", 5, 335, None, None, none).rows.len(), 2);
-        let panel = wait_card::panel("overlay.wait.compiling", 1769, 99222, Some(3.0), Some(600.0), [big, Default::default()]);
-        assert_eq!(panel.rows.len(), 4);
-        assert_eq!(panel.rows[2].spans[0].text, hle_core::i18n::text("overlay.wait.big"));
-        // The mesh pipelines (the world's materials) get their line and bar under the large programs'.
-        let mesh = wait_card::Slow { made: 12_400, left: 27_810, now: 24 };
-        let panel = wait_card::panel("overlay.wait.compiling", 60_000, 100_070, Some(30.0), Some(600.0), [big, mesh]);
-        assert_eq!(panel.rows.len(), 6);
-        assert_eq!(panel.rows[4].spans[0].text, hle_core::i18n::text("overlay.wait.mesh"));
-        // Each group's line ends where the count above it ends, and fits beside its label.
-        let end = |row: &crate::overlay::Row| {
-            let span = row.spans.last().unwrap();
-            span.column + hle_core::i18n::display_width(&span.text) as u16
-        };
-        assert_eq!(end(&panel.rows[0]), end(&panel.rows[2]));
-        assert_eq!(end(&panel.rows[0]), end(&panel.rows[4]));
-        for row in [&panel.rows[2], &panel.rows[4]] {
-            assert!(hle_core::i18n::display_width(&row.spans[0].text) < usize::from(row.spans[1].column), "{:?}", row.spans);
+    /// A first start under way: 25,120 of 60,619 made.
+    fn under_way() -> wait_card::Facts {
+        let part = |made, left, now| wait_card::Part { made, left, now };
+        wait_card::Facts {
+            title: "overlay.wait.compiling",
+            hold: true,
+            listed: true,
+            made: 25_120,
+            of: 60_619,
+            groups: [part(37, 746, 14), part(210, 3_910, 4), part(873, 1_026, 0), part(24_000, 29_817, 6)],
+            translated: 9_412,
+            translating: 7,
+            queued: 3_100,
+            refused: 0,
+            kept: 120,
+            compiled: 25_000,
+            per_s: Some(52.4),
+            told: Some(wait_card::say_left(355.0)),
+            stuck: None,
+            slide: Some(5),
         }
-        // Only compute programs of 24 KiB or more count.
+    }
+
+    /// And with nothing left to do.
+    fn all_done() -> wait_card::Facts {
+        let groups = under_way().groups.map(|g| wait_card::Part { made: g.made + g.left, left: 0, now: 0 });
+        wait_card::Facts {
+            title: "overlay.wait.ready",
+            made: 60_619,
+            groups,
+            translating: 0,
+            queued: 0,
+            told: None,
+            ..under_way()
+        }
+    }
+
+    fn states(card: &wait_card::Card) -> Vec<wait_card::State> {
+        card.steps.iter().map(|s| s.state).collect()
+    }
+
+    #[test]
+    fn the_wait_card_has_three_steps_and_the_slow_kinds() {
+        use wait_card::State::{Done, Under, Waits};
+        let language = hle_core::i18n::language();
+        let of = |done, of| format!("{} / {}", wait_card::grouped(done, language), wait_card::grouped(of, language));
+        let card = wait_card::card(&under_way(), WaitDetail::Normal);
+        let names: Vec<&str> = card.steps.iter().map(|s| s.name).collect();
+        let keys = ["step.shaders", "step.pipelines", "big", "mesh", "step.saved"].map(|k| format!("overlay.wait.{k}"));
+        assert_eq!(names, keys.iter().map(|k| hle_core::i18n::text(k)).collect::<Vec<_>>());
+        // The shaders' total and the disk's are not known: no share, and no total written.
+        assert_eq!(states(&card), [Under(None), Under(Some(414)), Under(Some(47)), Under(Some(50)), Under(None)]);
+        assert_eq!(card.steps[0].count, wait_card::grouped(9_412, language));
+        assert_eq!(card.steps[1].count, of(25_120, 60_619));
+        assert_eq!(card.steps[2].count, of(37, 783));
+        assert_eq!(card.steps[2].now, hle_core::i18n::format("overlay.wait.big_now", &[&"14"]));
+        assert_eq!(card.steps[1].now, hle_core::i18n::format("overlay.wait.big_now", &[&"24"]));
+        // Every kind with the full amount, none with the least; a batch with no slow kind has no
+        // line for one.
+        assert_eq!(wait_card::card(&under_way(), WaitDetail::Full).steps.len(), 7);
+        assert!(wait_card::card(&under_way(), WaitDetail::Minimal).steps.is_empty());
+        let few = wait_card::Facts { groups: [wait_card::Part::default(); GROUPS], ..under_way() };
+        assert_eq!(wait_card::card(&few, WaitDetail::Normal).steps.len(), 3);
+        // While the list of earlier runs is read the total grows: it is not written.
+        let reading = wait_card::Facts { listed: false, ..under_way() };
+        let card = wait_card::card(&reading, WaitDetail::Normal);
+        assert_eq!((card.steps[1].state, card.tenths), (Under(None), 0));
+        assert_eq!(card.steps[1].count, wait_card::grouped(25_120, language));
+        assert_eq!(wait_card::card(&reading, WaitDetail::Minimal).percent, None);
+        // Nothing begun.
+        let none = wait_card::Facts {
+            made: 0,
+            of: 0,
+            groups: [wait_card::Part::default(); GROUPS],
+            translated: 0,
+            translating: 0,
+            queued: 0,
+            kept: 0,
+            compiled: 0,
+            ..under_way()
+        };
+        assert_eq!(states(&wait_card::card(&none, WaitDetail::Normal)), [Waits; 3]);
+        assert_eq!(states(&wait_card::card(&all_done(), WaitDetail::Normal)), [Done; 5]);
+        // Only compute programs of 24 KiB or more are large ones.
         assert_eq!(BIG_PROGRAM, 24 * 1024);
+    }
+
+    #[test]
+    fn the_wait_card_is_whole_only_when_nothing_is_left() {
+        use wait_card::State::{Done, Refused, Under};
+        // One pipeline of a hundred thousand left: 99 %, nine parts of ten, no check mark.
+        assert_eq!(wait_card::percent(99_999, 100_000, false), 99);
+        assert_eq!(wait_card::tenths(99_999, 100_000, false), 9);
+        assert_eq!((wait_card::percent(5, 5, true), wait_card::tenths(5, 5, true)), (100, 10));
+        assert_eq!((wait_card::percent(0, 0, false), wait_card::tenths(0, 0, false)), (0, 0));
+        let last = wait_card::Facts { made: 60_618, ..all_done() };
+        let card = wait_card::card(&last, WaitDetail::Normal);
+        assert!(!states(&card)[..2].contains(&Done));
+        assert_eq!(card.tenths, 9);
+        // All made, some still to be written: the first two steps are done, the whole is not.
+        let writing = wait_card::Facts { queued: 12, ..all_done() };
+        let card = wait_card::card(&writing, WaitDetail::Normal);
+        assert_eq!((card.steps[1].state, card.steps[4].state, card.tenths), (Done, Under(None), 9));
+        assert_eq!(wait_card::card(&writing, WaitDetail::Minimal).percent, Some(99));
+        // The disk refused one: never saved, and never the whole.
+        let refused = wait_card::Facts { refused: 1, ..all_done() };
+        let card = wait_card::card(&refused, WaitDetail::Normal);
+        assert_eq!((card.steps[4].state, card.tenths), (Refused, 9));
+        let card = wait_card::card(&all_done(), WaitDetail::Normal);
+        assert_eq!((card.tenths, card.told.as_str()), (10, ""));
+        assert_eq!(wait_card::card(&all_done(), WaitDetail::Minimal).percent, Some(100));
+    }
+
+    #[test]
+    fn a_wait_that_stands_still_says_so_and_tells_no_time() {
+        let s = Duration::from_secs;
+        // The longest program has taken 183 s: not yet.
+        assert_eq!(wait_card::stuck(s(190)), None);
+        assert_eq!(wait_card::stuck(s(200)), Some(3));
+        assert_eq!(wait_card::stuck(s(600)), Some(10));
+        let still = wait_card::Facts { stuck: Some(4), ..under_way() };
+        for detail in [WaitDetail::Minimal, WaitDetail::Normal, WaitDetail::Full] {
+            let card = wait_card::card(&still, detail);
+            assert!(card.stuck);
+            assert_eq!(card.told, hle_core::i18n::format("overlay.wait.stuck", &[&4]));
+        }
+    }
+
+    #[test]
+    fn the_time_left_stands_for_three_seconds() {
+        let t0 = Instant::now();
+        let ms = Duration::from_millis;
+        let mut state = None;
+        let mut at = |after: u64, new: Option<&str>| wait_card::held(&mut state, new.map(str::to_owned), t0 + ms(after));
+        assert_eq!(at(0, Some("6")).as_deref(), Some("6"));
+        assert_eq!(at(250, Some("7")).as_deref(), Some("6"));
+        assert_eq!(at(2900, Some("5")).as_deref(), Some("6"));
+        assert_eq!(at(3000, Some("5")).as_deref(), Some("5"));
+        assert_eq!(at(3250, Some("4")).as_deref(), Some("5"));
+        // None left to tell: none, at once; and the next one at once.
+        assert_eq!(at(3500, None), None);
+        assert_eq!(at(3750, Some("9")).as_deref(), Some("9"));
+        // At the hold, less than a minute is said so and not counted.
+        assert_eq!(wait_card::say_left(59.0), hle_core::i18n::text("overlay.wait.under_minute"));
+        assert_eq!(wait_card::say_left(355.0), hle_core::i18n::format("overlay.wait.left", &[&"~6 min"]));
+        assert_eq!(wait_card::say_seconds_left(18.0), hle_core::i18n::format("overlay.wait.left", &[&"~18 s"]));
+    }
+
+    #[test]
+    fn at_the_hold_the_title_says_what_is_waited_for() {
+        let doing = "overlay.wait.compiling";
+        assert_eq!(wait_card::title(doing, true, false, 0, 0), "overlay.wait.reading");
+        assert_eq!(wait_card::title(doing, true, false, 5, 90), doing);
+        assert_eq!(wait_card::title(doing, true, true, 90, 90), "overlay.wait.ready");
+        assert_eq!(wait_card::title(doing, true, true, 0, 0), doing);
+        assert_eq!(wait_card::title(doing, false, true, 90, 90), doing);
+    }
+
+    #[test]
+    fn a_bar_with_no_total_moves_and_the_others_do_not() {
+        assert_eq!([0, 249, 250, 3_999, 4_000].map(wait_card::slide), [0, 0, 1, 15, 0]);
+        // Nothing with no total: the same card whatever the clock.
+        let at = |slide| wait_card::card(&wait_card::Facts { slide: Some(slide), ..under_way() }, WaitDetail::Minimal);
+        assert_eq!(at(1), at(2));
+        let at = |slide| wait_card::card(&wait_card::Facts { slide: Some(slide), ..under_way() }, WaitDetail::Normal);
+        assert_ne!(at(1), at(2));
+    }
+
+    #[test]
+    fn a_rebuild_all_made_ends_at_the_whole() {
+        use wait_card::State::{Done, Under};
+        for detail in [WaitDetail::Minimal, WaitDetail::Normal, WaitDetail::Full] {
+            let mut card = wait_card::card(&under_way(), detail);
+            card.finish();
+            assert_eq!((card.title, card.told.as_str()), (hle_core::i18n::text("overlay.wait.ready"), ""));
+            assert_eq!((card.tenths, card.percent), (10, Some(100)));
+            if detail != WaitDetail::Minimal {
+                let (disk, made) = card.steps.split_last().unwrap();
+                assert!(made.iter().all(|s| s.state == Done && s.now.is_empty()), "{made:?}");
+                assert_eq!(made[1].count, "60,619 / 60,619");
+                assert!(matches!(disk.state, Under(_)));
+            }
+        }
+        // Loaded and not compiled: its bar is the disk's colour, and it ends all the same.
+        let mut card = wait_card::card(&wait_card::Facts { title: "overlay.wait.loading", ..under_way() }, WaitDetail::Normal);
+        card.finish();
+        assert_eq!(card.steps[1].state, Done);
+    }
+
+    /// What is still to be written, 12,250 of 41,750 left.
+    fn writing(closing: bool) -> wait_card::SavingFacts {
+        wait_card::SavingFacts {
+            closing,
+            end_now: false,
+            from: 41_750,
+            left: 12_250,
+            refused: 0,
+            all_made: true,
+            per_s: Some(700.0),
+            told: Some(wait_card::say_seconds_left(18.0)),
+        }
+    }
+
+    #[test]
+    fn the_saving_card_is_the_same_three_steps() {
+        use wait_card::State::{Done, Refused, Under, Waits};
+        let text = hle_core::i18n::text;
+        let normal = |f: wait_card::SavingFacts| wait_card::saving_card(&f, WaitDetail::Normal);
+        let card = normal(writing(false));
+        assert_eq!(states(&card), [Done, Done, Under(Some(706))]);
+        assert_eq!((card.title, card.tenths), (text("overlay.wait.saving"), 7));
+        assert_eq!(card.notes, [(text("overlay.wait.saving_note").to_owned(), false)]);
+        // All written: all three done, and nothing more to say.
+        let card = normal(wait_card::SavingFacts { left: 0, told: None, ..writing(false) });
+        assert_eq!((states(&card), card.tenths), (vec![Done; 3], 10));
+        assert_eq!((card.title, card.told.as_str(), card.notes.len()), (text("overlay.wait.saved"), "", 0));
+        // One the disk refused is not a written one, and is said.
+        let card = normal(wait_card::SavingFacts { left: 0, refused: 1, ..writing(true) });
+        assert_eq!((states(&card)[2], card.tenths), (Refused, 9));
+        assert!(card.notes[0].1);
+        // The run ends with some never made: no mark for those steps.
+        let card = normal(wait_card::SavingFacts { all_made: false, ..writing(true) });
+        assert_eq!(states(&card)[..2], [Waits, Waits]);
+        // Asked to end once more: how to do it at once, whatever the amount.
+        for detail in [WaitDetail::Minimal, WaitDetail::Normal, WaitDetail::Full] {
+            let card = wait_card::saving_card(&wait_card::SavingFacts { end_now: true, ..writing(true) }, detail);
+            assert_eq!(card.notes.last(), Some(&(text("overlay.wait.closing_now").to_owned(), true)));
+        }
+        // The seconds left are no more than the run still has.
+        assert_eq!(wait_card::saving_left_s(None, 700, Some(100.0)), Some(7.0));
+        assert_eq!(wait_card::saving_left_s(Some(Duration::from_secs(5)), 700, Some(100.0)), Some(5.0));
+        assert_eq!(wait_card::saving_left_s(None, 700, None), None);
+    }
+
+    #[test]
+    fn the_wait_card_is_small_and_keeps_its_width() {
+        let size = |f: &wait_card::Facts, detail, output| {
+            let c = wait_card::paint(&wait_card::card(f, detail), output);
+            (c.w, c.h)
+        };
+        const SCREEN: (u32, u32) = (2560, 1440);
+        let (w, h) = size(&under_way(), WaitDetail::Normal, SCREEN);
+        assert!(w <= 460 && h <= 190, "{w}x{h}");
+        let least = size(&under_way(), WaitDetail::Minimal, SCREEN);
+        let most = size(&under_way(), WaitDetail::Full, SCREEN);
+        assert!(least.0 < w && least.1 < h && most.1 > h, "{least:?} {w}x{h} {most:?}");
+        // Other figures, the same card.
+        let later = wait_card::Facts { made: 60_111, translated: 11_111, queued: 9, translating: 0, ..under_way() };
+        assert_eq!(size(&later, WaitDetail::Normal, SCREEN), (w, h));
+        // It fits a small picture.
+        let small = size(&under_way(), WaitDetail::Full, (640, 480));
+        assert!(small.0 <= 640 && small.1 <= 480, "{small:?}");
+    }
+
+    /// The card over a plain picture of two halves, as a picture file. (The part of the output
+    /// around it: the rest is plain.)
+    fn write_over(file: &std::path::Path, card: wait_card::Card, (w, h): (u32, u32), halves: [hle_core::palette::Rgb; 2]) {
+        let (cw, ch, shown) = wait_card::painter(card)(w, h).expect("painted");
+        let (pw, ph) = (cw + 80, ch + 80);
+        let mut px: Vec<_> = (0..pw * ph).map(|i| halves[usize::from(i % pw >= pw / 2)]).collect();
+        for y in 0..ch {
+            for x in 0..cw {
+                let [r, g, b, a] = shown[(y * cw + x) as usize];
+                let under = &mut px[((y + 40) * pw + x + 40) as usize];
+                *under = hle_core::palette::laid_on([r, g, b], f64::from(a) / 255.0, *under);
+            }
+        }
+        let mut out = format!("P6 {pw} {ph} 255\n").into_bytes();
+        out.extend(px.iter().flatten());
+        std::fs::write(file, out).expect("written");
+    }
+
+    /// The card from the first look to the last entry written, one file a step, in the folder
+    /// `film` of the one `HLE_PANEL_PICTURES` says, if there is one: the README's moving picture.
+    #[test]
+    fn wait_card_film() {
+        let Some(dir) = std::env::var_os("HLE_PANEL_PICTURES").map(|d| std::path::Path::new(&d).join("film")) else {
+            return;
+        };
+        if !dir.is_dir() {
+            return;
+        }
+        const MAKING: u64 = 54;
+        const WRITING: u64 = 12;
+        let whole = all_done();
+        let mut cards = Vec::new();
+        for n in 0..=MAKING {
+            // The small ones go first by the count, the large ones to the end.
+            let part = |of: u64, ahead: u64| (of * (n * 100 + ahead * n.min(MAKING - n)) / (MAKING * 100)).min(of);
+            let groups = [0, 1, 2, 3].map(|g| {
+                let of = whole.groups[g].made;
+                let made = part(of, [0, 20, 60, 30][g]);
+                wait_card::Part { made, left: of - made, now: if made == of { 0 } else { [9, 4, 2, 9][g] } }
+            });
+            let made = groups.iter().map(|g| g.made).sum();
+            cards.push(wait_card::Facts {
+                made,
+                of: groups.iter().map(|g| g.made + g.left).sum(),
+                groups,
+                translated: part(9_412, 80),
+                translating: if n * 2 < MAKING { 7 } else { 0 },
+                queued: 3_100,
+                told: (n < MAKING).then(|| wait_card::say_left(860.0 * (MAKING - n) as f64 / MAKING as f64)),
+                slide: Some((n % 16) as u8),
+                ..if n == MAKING { all_done() } else { under_way() }
+            });
+        }
+        let mut cards: Vec<_> = cards.iter().map(|f| wait_card::card(f, WaitDetail::Normal)).collect();
+        cards.extend((0..=WRITING).map(|n| {
+            let left = 41_750 * (WRITING - n) / WRITING;
+            let told = (left > 0).then(|| wait_card::say_seconds_left(left as f64 / 700.0));
+            wait_card::saving_card(&wait_card::SavingFacts { left, told, ..writing(false) }, WaitDetail::Normal)
+        }));
+        for (n, card) in cards.into_iter().enumerate() {
+            write_over(&dir.join(format!("{n:03}.ppm")), card, (3840, 2160), [hle_core::palette::GROUND; 2]);
+        }
+    }
+
+    /// The card at every amount and in every state over a plain picture, half dark and half bright,
+    /// written where `HLE_PANEL_PICTURES` says (nothing is written without it).
+    #[test]
+    fn wait_card_pictures() {
+        use hle_core::palette;
+        let Some(dir) = std::env::var_os("HLE_PANEL_PICTURES") else {
+            return;
+        };
+        let start = || wait_card::Facts {
+            title: "overlay.wait.reading",
+            listed: false,
+            made: 0,
+            of: 3_200,
+            groups: [wait_card::Part { made: 0, left: 783, now: 24 }, wait_card::Part::default(), wait_card::Part::default(), wait_card::Part::default()],
+            translated: 0,
+            translating: 24,
+            queued: 0,
+            kept: 0,
+            compiled: 0,
+            per_s: None,
+            told: None,
+            ..under_way()
+        };
+        let large = || wait_card::Facts {
+            made: 37,
+            of: 783,
+            groups: [wait_card::Part { made: 37, left: 746, now: 24 }, wait_card::Part::default(), wait_card::Part::default(), wait_card::Part::default()],
+            translating: 0,
+            queued: 0,
+            stuck: Some(4),
+            ..under_way()
+        };
+        for (amount, detail) in [("1-minimal", WaitDetail::Minimal), ("2-normal", WaitDetail::Normal), ("3-full", WaitDetail::Full)] {
+            let cards = [
+                ("1-start", wait_card::card(&start(), detail)),
+                ("2-half", wait_card::card(&under_way(), detail)),
+                ("3-large", wait_card::card(&large(), detail)),
+                ("4-ready", wait_card::card(&wait_card::Facts { queued: 41_750, ..all_done() }, detail)),
+                ("5-saving", wait_card::saving_card(&writing(false), detail)),
+                ("6-saved", wait_card::saving_card(&wait_card::SavingFacts { left: 0, ..writing(false) }, detail)),
+                ("7-closing", wait_card::saving_card(&wait_card::SavingFacts { end_now: true, ..writing(true) }, detail)),
+                ("8-applying", wait_card::applying(5)),
+            ];
+            for (name, card) in cards {
+                for (w, h) in [(1920u32, 1080u32), (2560, 1440), (3840, 2160)] {
+                    let file = std::path::Path::new(&dir).join(format!("wait-{amount}-{name}-{w}x{h}.ppm"));
+                    write_over(&file, card.clone(), (w, h), [palette::SOFT, palette::RAISED]);
+                }
+            }
+        }
     }
 
     #[test]
@@ -5159,7 +6191,8 @@ mod tests {
     #[test]
     fn another_card_over_the_saving_one_does_not_start_its_count_again() {
         let now = Instant::now();
-        let mut saving = Some(Saving { from: 40_000, failed: 0, pace: VecDeque::new(), saved: None, card: None });
+        let mut saving =
+            Some(Saving { from: 40_000, failed: 0, pace: VecDeque::new(), saved: None, told: None, card: None });
         covered(&mut saving);
         assert_eq!(saving.as_ref().map(|s| (s.from, s.card.is_none())), Some((40_000, true)));
         // Under the thousand meanwhile: still said, down to the last one.
@@ -5218,19 +6251,27 @@ mod tests {
         assert!(APPLYING_WINDOW >= Duration::from_millis(4180), "run 7's longest pause");
         let panel = applying_panel();
         assert_eq!(panel.rows.len(), 1);
+        // Ours: the words over a bar whose piece moves; no count, no share.
+        let card = wait_card::applying(wait_card::slide(500));
+        assert_eq!(card.title, hle_core::i18n::text("overlay.wait.applying"));
+        assert_eq!((card.whole, card.percent, card.steps.len()), (wait_card::State::Under(None), None, 0));
+        assert_ne!(card, wait_card::applying(wait_card::slide(750)));
     }
 
     #[test]
     fn a_rebuild_in_play_says_so_and_counts_sooner() {
         let s = Duration::from_secs;
         // In play the title is "Rebuilding pipelines", whatever the batch holds; at the hold as before.
-        let (count, title, _) =
-            wait_card::words(wait_card::doing(true, 0, 26, 0, 0), 26, 335, None, None, [wait_card::Slow::default(); 2]);
-        assert_eq!(title, hle_core::i18n::text("overlay.wait.rebuilding"));
-        assert!(count.starts_with("26 / 335"), "{count}");
-        let (_, title, _) =
-            wait_card::words(wait_card::doing(false, 0, 26, 0, 0), 26, 335, None, None, [wait_card::Slow::default(); 2]);
-        assert_eq!(title, hle_core::i18n::text("overlay.wait.compiling"));
+        let title = |hold: bool| wait_card::title(wait_card::doing(!hold, 0, 26, 0, 0), hold, true, 26, 335);
+        assert_eq!(title(false), "overlay.wait.rebuilding");
+        assert_eq!(title(true), "overlay.wait.compiling");
+        let play = wait_card::Facts { hold: false, title: title(false), made: 26, of: 335, slide: None, ..under_way() };
+        let card = wait_card::card(&play, WaitDetail::Normal);
+        assert_eq!(card.title, hle_core::i18n::text("overlay.wait.rebuilding"));
+        assert_eq!(card.steps[1].count, "26 / 335");
+        // What the hold alone says is not said, and nothing moves while the player plays.
+        assert!(card.notes.is_empty());
+        assert_eq!(card, wait_card::card(&play, WaitDetail::Normal));
         // The pace from the first second in play, from the second at the hold.
         let t0 = Instant::now();
         assert_eq!(pace_after(Some((t0, 0)), t0 + s(1), 150, PLAY_PACE_AFTER), Some(150.0));
@@ -5349,6 +6390,7 @@ mod tests {
     }
 
     use super::*;
+    use crate::overlay::WaitDetail;
 
     #[test]
     fn the_world_load_marks_at_most_its_cap_and_none_when_commit_is_low() {

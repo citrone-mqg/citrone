@@ -1,7 +1,8 @@
 # When something goes wrong
 
-Start here: most problems are one of the first six. Names in **bold** are the launcher's own. The tabs **System**,
-**Diagnostics** and **Lab** show with **Advanced** on, at the foot of the launcher's list.
+Start here: most problems are one of the first six. Names in **bold** are the launcher's own. The tabs **System** and
+**Diagnostics** show with **Advanced** on, at the foot of the launcher's list; **Lab** shows with testers' mode on, in
+**Settings**.
 
 | What you see | Go to |
 |---|---|
@@ -28,14 +29,14 @@ An engine setting written here as `HLE_SOMETHING=1` goes in **Diagnostics**, **E
 
 ## Before the start
 
-- **Home says what is missing.** The **Status** list has a button for each thing: the game's folder, AMD's FSR files, the
-  Agility SDK, the Visual C++ runtime, the page file, and on an NVIDIA card the shader memory.
+- **Home says what is missing.** The gravest thing is open with its button, the others are one click away: the game's
+  folder, AMD's FSR files, the Agility SDK, the Visual C++ runtime, the page file, and on an NVIDIA card the shader memory.
 - **The game is not found, or it closes in the first second.** The folder must hold the title's program and all of its
   `.rpf` archives together, with their own names (`appdata0.rpf`, not `appdata0 (1).rpf`).
 - **Page file.** The title reserves far more memory than the RAM. With 16 or 32 GB of RAM and a small page file it can
   close, or freeze for seconds. **System**, **Memory** proposes a size and sets it.
-- **Two graphics cards** (laptops, and processors with their own graphics). In Windows: Settings, System, Display,
-  Graphics, add `%LOCALAPPDATA%\Programs\Citrone\target\release\hle.exe` and choose **High performance**.
+- **Two graphics cards** (laptops, and processors with their own graphics). The launcher's **System** page gives the game the
+  fast one with **Fix**. By hand, in Windows: Settings, System, Display, Graphics, add `%LOCALAPPDATA%\Programs\Citrone\target\release\hle.exe` and choose **High performance**.
 - **The card.** It needs DirectX ray tracing, mesh shaders and shader model 6.6. Without ray tracing the engine stops with
   exit code 78; the launcher's **Card without ray tracing** tries anyway, and that is not tested in play.
 
@@ -56,7 +57,7 @@ An engine setting written here as `HLE_SOMETHING=1` goes in **Diagnostics**, **E
 `0x887A0005` (`-2005270523`) and `0x887A0006` (`-2005270522`) mean that Windows reset the graphics card. In this order:
 
 1. **NVIDIA cards: the shader memory.** The driver keeps 512 MB for a program's compiled shaders and this title needs
-   more. The **NVIDIA shader memory** row on Home sets it with one click; Windows asks for an administrator.
+   more. The **NVIDIA shader memory** row on Home or in **System** sets it with one click; Windows asks for an administrator.
 2. **Update the graphics driver**, then start once and let the panel at the top finish.
 3. **Put the Lab back to its defaults** (**Lab**, **Back to the defaults**), if you changed something there.
 4. **Ask less of the card.** **Graphics**, **World detail** on the lower step, and **Texture detail** one step down. On
@@ -90,12 +91,15 @@ hle: unhandled exception 0x80000003 at hle-image-b99f876b74d4a77f.dll+0x3e42541
 | `0x1ce6e13`, `0x29defb1` | in the first minutes | an `.rpf` archive is cut short or full of zeros, though its size looks right. Copy it again |
 | `0x247af2d` | at the start, after a change of resolution | a size the title cannot take. In **Graphics**, **Resolution** choose one of the list |
 | `0x2219650` | at the start, on the lower **World detail** | native upscaling at 1920x1080 is not possible there. Choose another step in **Upscaling** |
+| `0x2473e88` | seconds after the first picture, at a very large render size | the picture asks for more than the title has room for. Choose a lower step in **Upscaling**, or put the **Lab** back to its defaults |
+| `0x4dcbc9d` | about 15 seconds after the start | the title found no device to play its sound on. In Windows' sound settings, set **Spatial sound** once on the device you listen with, then start again |
 | `0x2279daa` | after minutes of play, on cards with 6 or 8 GB | the memory for streamed textures is too small. **System**, **Performance**, **Streaming memory** back to automatic, and **Texture detail** lower |
 | `0x2215c35`, `0x23cf683` | after a freeze of 30 seconds | the title's own watchdog. Start again: what was already made is kept |
 
 ## Slow or uneven
 
-- **Look at F9 first.** It shows the frame rate, the slowest frames, how busy the card is and where its memory goes. With
+- **Look at F9 first.** Press it until the full panel is there: it says what limits the frame rate, how busy the card is and
+  where its memory goes. With
   the card at 95 % or more, lower the picture (**Upscaling**, **World detail**). Well under that, the processor is the
   limit: lower **Crowd** and **Traffic**.
 - **Let the launcher propose.** After a game of two minutes or more, Home says what it would change for this PC. Undo puts
@@ -115,7 +119,7 @@ More, with the full list of keys: [controls-and-input.md](controls-and-input.md)
 
 ## Report a problem
 
-1. In the launcher: **Diagnostics**, **Make the log pack**. It takes the last start's log, its frame times and its report,
+1. In the launcher: **Problem**, at the foot of the side bar, then **Make the log pack**. It takes the last start's log, its frame times and its report,
    takes the names of your folders out, and makes one file. Look inside before you send it.
 2. Open an [issue](https://github.com/citrone-mqg/citrone/issues), attach that file, and say what you were doing, whether
    it happens every time, and what you changed in the **Lab**.

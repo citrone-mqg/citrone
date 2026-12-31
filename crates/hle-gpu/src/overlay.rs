@@ -1,6 +1,6 @@
 //! Panels of text the layer draws over the frame it presents: the settings
-//! menu (`hle_system::settings`) in the middle, the performance panel
-//! ([`perf`]) in the top left corner, and the pipelines' progress
+//! menu (`hle_system::settings`) at the left edge or in the middle, the performance panel
+//! ([`perf`]) in a corner or at the top, and the pipelines' progress
 //! (`crate::pipeline`) in the middle of the top, each shown and hidden on
 //! its own.
 //! Drawn on the host side, at the output size, after the title's frame is
@@ -14,13 +14,14 @@
 //! shown, the present reads one flag and nothing else is done; nothing runs
 //! on the recording threads.
 
+pub mod facts;
 mod font;
 pub mod perf;
 mod painted;
 pub mod panels;
 
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 
 /// The colour of a span of text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -143,8 +144,9 @@ impl Panel {
 }
 
 /// A place a panel is drawn at, each with a panel of its own: the middle
-/// of the output (the menu's, [`show`]), its top left corner
-/// ([`show_in_corner`]) and the middle of its top ([`show_at_top`]).
+/// of the output (the menu's, [`show`]), the performance counter's corner
+/// ([`show_in_corner`], [`panels::place`]) and the middle of its top
+/// ([`show_at_top`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Place {
     Middle = 0,
@@ -198,43 +200,89 @@ fn take_away(place: Place) {
     ahead::forget(place);
     let _changing = CHANGING.lock().unwrap_or_else(|e| e.into_inner());
     SLOTS[place as usize].shown.store(false, Ordering::Release);
+    STANDS[place as usize].store(0, Ordering::Relaxed);
     SHOWN.store(SLOTS.iter().any(|s| s.shown.load(Ordering::Acquire)), Ordering::Release);
 }
 
-/// Whether the middle's picture stands at the right edge, halfway down (the compact settings
-/// menu), not in the middle.
-static MIDDLE_AT_RIGHT: AtomicBool = AtomicBool::new(false);
+/// Part of the output: its left and upper edges, its width and its height.
+type Rect = (u32, u32, u32, u32);
+
+/// Where each place's panel was last drawn, sixteen bits for each of [`Rect`]'s four (0: nowhere).
+/// The places are drawn in [`PLACES`]' order, so that a later one can keep clear of those before.
+static STANDS: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
+
+/// `place`'s panel was drawn at `at`, `size` large.
+fn stands(place: Place, at: (u32, u32), size: (u32, u32)) {
+    let packed = [at.0, at.1, size.0, size.1].into_iter().fold(0, |v, side| v << 16 | u64::from(side.min(0xFFFF)));
+    STANDS[place as usize].store(packed, Ordering::Relaxed);
+}
+
+/// Where `place`'s panel stands, while it shows.
+fn standing(place: Place) -> Option<Rect> {
+    let v = STANDS[place as usize].load(Ordering::Relaxed);
+    let side = |n: u32| (v >> (16 * n)) as u32 & 0xFFFF;
+    (v != 0 && SLOTS[place as usize].shown.load(Ordering::Acquire)).then(|| (side(3), side(2), side(1), side(0)))
+}
+
+/// Whether two parts of the output have a pixel in common.
+fn touch(a: Rect, b: Rect) -> bool {
+    a.0 < b.0 + b.2 && b.0 < a.0 + a.2 && a.1 < b.1 + b.3 && b.1 < a.1 + a.3
+}
+
+/// Where the top's panel goes, `at` if nothing is there: under the performance `counter`, `gap`
+/// clear of it, where the two would touch and an output `height` rows high has the room.
+fn under_the_counter(
+    at: (u32, u32),
+    size: (u32, u32),
+    gap: u32,
+    height: u32,
+    counter: Option<Rect>,
+) -> (u32, u32) {
+    let Some(c) = counter.filter(|&c| touch((at.0, at.1, size.0, size.1), c)) else { return at };
+    let y = c.1 + c.3 + gap;
+    if y + size.1 <= height { (at.0, y) } else { at }
+}
+
+/// Whether the middle's picture stands at the left edge, halfway down (the settings menu, the game
+/// in view beside it), not in the middle.
+static MIDDLE_AT_LEFT: AtomicBool = AtomicBool::new(false);
 
 /// Shows `panel` in the middle from the next present on, in place of the
 /// one shown there.
 pub fn show(panel: Panel) {
-    MIDDLE_AT_RIGHT.store(false, Ordering::Release);
+    MIDDLE_AT_LEFT.store(false, Ordering::Release);
     put(Place::Middle, panel);
 }
 
 /// Shows in the middle, from the next present on, the picture `painter`
 /// paints for the output (called again on each show and output change).
 pub fn show_painted(painter: Painter) {
-    MIDDLE_AT_RIGHT.store(false, Ordering::Release);
+    MIDDLE_AT_LEFT.store(false, Ordering::Release);
     put_content(Place::Middle, Content::Painted(painter));
 }
 
-/// As [`show_painted`], the picture at the right edge of the output, halfway down.
-pub fn show_painted_at_right(painter: Painter) {
-    MIDDLE_AT_RIGHT.store(true, Ordering::Release);
+/// As [`show_painted`], the picture at the left edge of the output, halfway down.
+pub fn show_painted_at_left(painter: Painter) {
+    MIDDLE_AT_LEFT.store(true, Ordering::Release);
     put_content(Place::Middle, Content::Painted(painter));
+}
+
+/// What a picture at the left edge leaves clear around it on an output `height` rows high:
+/// 24 pixels of 1440.
+pub fn left_gap(height: u32) -> u32 {
+    (24 * height).div_ceil(1440)
 }
 
 /// Where a middle picture `size` stands on an output `output`.
 fn middle_at(size: (u32, u32), output: (u32, u32)) -> (u32, u32) {
-    let y = (output.1 - size.1) / 2;
-    if MIDDLE_AT_RIGHT.load(Ordering::Acquire) {
-        // 24 pixels of a 1440-row output from the edge.
-        let gap = (24 * output.1).div_ceil(1440);
-        (output.0.saturating_sub(size.0 + gap), y)
-    } else {
-        ((output.0 - size.0) / 2, y)
-    }
+    facts::drawn_on(output);
+    middle_place(size, output, MIDDLE_AT_LEFT.load(Ordering::Acquire))
+}
+
+/// [`middle_at`], `at_left` or in the middle.
+fn middle_place(size: (u32, u32), output: (u32, u32), at_left: bool) -> (u32, u32) {
+    let (room, y) = (output.0 - size.0, (output.1 - size.1) / 2);
+    (if at_left { left_gap(output.1).min(room) } else { room / 2 }, y)
 }
 
 /// Shows no panel in the middle from the next present on.
@@ -262,6 +310,52 @@ pub(crate) fn hide_corner() {
 /// place of the one shown there.
 pub(crate) fn show_at_top(panel: Panel) {
     put(Place::Top, panel);
+}
+
+/// As [`show_at_top`], the picture `painter` paints.
+pub(crate) fn show_painted_at_top(painter: Painter) {
+    put_content(Place::Top, Content::Painted(painter));
+}
+
+/// How much the card of the wait for the pipelines says (`HLE_WAIT_DETAIL`, "Loading details" in
+/// the settings menu).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum WaitDetail {
+    /// One bar, its share and the time left.
+    Minimal = 0,
+    /// The three steps with their counts.
+    #[default]
+    Normal,
+    /// And every kind of pipeline, the pace, what the cache gave and what to expect.
+    Full,
+}
+
+/// The [`WaitDetail`] chosen (`u8::MAX` unread).
+static WAIT_DETAIL: AtomicU8 = AtomicU8::new(u8::MAX);
+
+fn wait_detail_of(value: &str) -> WaitDetail {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "minimal" => WaitDetail::Minimal,
+        "full" => WaitDetail::Full,
+        _ => WaitDetail::Normal,
+    }
+}
+
+/// The amount chosen, in the menu or at the start.
+pub(crate) fn wait_detail() -> WaitDetail {
+    let kept = WAIT_DETAIL.load(Ordering::Relaxed);
+    if let Some(detail) = [WaitDetail::Minimal, WaitDetail::Normal, WaitDetail::Full].get(usize::from(kept)) {
+        return *detail;
+    }
+    let read = wait_detail_of(&std::env::var("HLE_WAIT_DETAIL").unwrap_or_default());
+    // (A choice made in the menu meanwhile stands.)
+    let _ = WAIT_DETAIL.compare_exchange(u8::MAX, read as u8, Ordering::Relaxed, Ordering::Relaxed);
+    read
+}
+
+/// Chooses the amount by its word in the menu's file: the card has it at its next look.
+pub fn set_wait_detail(value: &str) {
+    WAIT_DETAIL.store(wait_detail_of(value) as u8, Ordering::Relaxed);
 }
 
 /// Whether the top's panel stands in the middle of the picture, [`LARGER`] ([`top_in_middle`]).
@@ -297,9 +391,14 @@ fn top_at(size: (u32, u32), output: (u32, u32), inset: u32, in_middle: bool) -> 
     ((output.0 - size.0) / 2, if in_middle { (output.1 - size.1) / 2 } else { inset })
 }
 
+/// Whether the top's panel was taken away since it was last drawn: the next one is painted off the
+/// present, and until it is made nothing shows, not the one of before.
+static TOP_GONE: AtomicBool = AtomicBool::new(false);
+
 /// Shows no panel at the top from the next present on.
 pub(crate) fn hide_top() {
     take_away(Place::Top);
+    TOP_GONE.store(true, Ordering::Release);
 }
 
 /// Whether a panel is to be drawn.
@@ -690,7 +789,7 @@ fn picture(
             if ahead::inline() {
                 return painted_picture(&paint, output, squeeze_by).map(|p| (number, p, 0));
             }
-            ahead::take(place, number, output, squeeze_by, paint).map(|p| (number, p, 0))
+            ahead::take(place, number, output, squeeze_by, paint).map(|(number, p)| (number, p, 0))
         }
     }
 }
@@ -708,8 +807,8 @@ fn painted_picture(paint: &Painter, output: (u32, u32), squeeze_by: (f32, f32)) 
 
 /// Painted pictures made ahead, on a thread of their own, so that the present never paints one
 /// (a full-output picture took a present several milliseconds, more at 4K). The present asks for
-/// the place's newest picture at its output; until it is made, the one drawn before stays (or none
-/// shows, the first time). `HLE_OVERLAY_INLINE=1` paints on the present as before.
+/// the place's newest picture at its output; until it is made, the last one made shows, or the one
+/// drawn before (or none, the first time). `HLE_OVERLAY_INLINE=1` paints on the present as before.
 mod ahead {
     use std::sync::atomic::{AtomicU8, Ordering::Relaxed};
     use std::sync::mpsc::{Receiver, Sender};
@@ -725,15 +824,19 @@ mod ahead {
         key: Key,
         squeeze_by: (f32, f32),
         paint: Painter,
+        /// The place's [`State::hides`] when asked.
+        hides: u64,
     }
 
-    /// Per place: the key last asked for, and the picture last made with its key.
+    /// Per place: the key last asked for, the picture last made with its key, and how many times the
+    /// place was emptied: a picture asked for before that is not shown after.
     struct State {
         asked: Option<Key>,
         made: Option<(Key, Picture)>,
+        hides: u64,
     }
 
-    static STATES: [Mutex<State>; 3] = [const { Mutex::new(State { asked: None, made: None }) }; 3];
+    static STATES: [Mutex<State>; 3] = [const { Mutex::new(State { asked: None, made: None, hides: 0 }) }; 3];
     static SWITCH: AtomicU8 = AtomicU8::new(0);
 
     /// Whether the present paints the pictures itself: `HLE_OVERLAY_INLINE` (`1` is on), or
@@ -787,8 +890,9 @@ mod ahead {
                     tracing::debug!(place = ?ask.place, ms, "overlay: a painted picture made off the present");
                 }
                 let mut state = STATES[ask.place as usize].lock().unwrap_or_else(|e| e.into_inner());
-                if state.asked == Some(ask.key) {
+                if state.hides == ask.hides {
                     match picture {
+                        // (Kept though a newer one was asked for while it was painted: [`take`].)
                         Some(p) => state.made = Some((ask.key, p)),
                         // Nothing to show at this output: asked again only on a change.
                         None => state.made = None,
@@ -798,28 +902,33 @@ mod ahead {
         }
     }
 
-    /// The picture painted for `place`'s panel `number` at `output`, if it is made; else asks for it
-    /// (once) and gives none, so that the present draws what it drew before.
+    /// The picture painted for `place`'s panel `number` at `output`, if it is made, with its number;
+    /// else asks for it (once) and gives the last one made for an earlier panel at this output, or none
+    /// if it was given already: the present draws what it drew before. (Where the title stands still
+    /// the only presents are ours, one for each look at the card: a card that changes at every look
+    /// was always one picture behind, and showed nothing at all.)
     pub(super) fn take(
         place: Place,
         number: u64,
         output: (u32, u32),
         squeeze_by: (f32, f32),
         paint: Painter,
-    ) -> Option<Picture> {
+    ) -> Option<(u64, Picture)> {
         let key: Key = (number, output, (squeeze_by.0.to_bits(), squeeze_by.1.to_bits()));
         let mut state = STATES[place as usize].lock().unwrap_or_else(|e| e.into_inner());
         if state.made.as_ref().is_some_and(|(k, _)| *k == key) {
             // (Asked anew if the present could not use it: its panel number stays the old one.)
             state.asked = None;
-            return state.made.take().map(|(_, p)| p);
+            return state.made.take().map(|(_, p)| (number, p));
         }
+        let earlier = state.made.take_if(|(k, _)| (k.1, k.2) == (key.1, key.2)).map(|(k, p)| (k.0, p));
         if state.asked != Some(key) {
             state.asked = Some(key);
+            let hides = state.hides;
             drop(state);
-            let _ = worker().lock().unwrap_or_else(|e| e.into_inner()).send(Ask { place, key, squeeze_by, paint });
+            let _ = worker().lock().unwrap_or_else(|e| e.into_inner()).send(Ask { place, key, squeeze_by, paint, hides });
         }
-        None
+        earlier
     }
 
     /// The place's panel was taken away: nothing made for it is shown later.
@@ -827,6 +936,57 @@ mod ahead {
         let mut state = STATES[place as usize].lock().unwrap_or_else(|e| e.into_inner());
         state.asked = None;
         state.made = None;
+        state.hides += 1;
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use std::sync::Arc;
+        use std::time::{Duration, Instant};
+
+        use super::*;
+
+        /// A card one pixel large that says its number in its red.
+        fn card(number: u64) -> Painter {
+            Arc::new(move |_, _| Some((1, 1, vec![[number as u8, 0, 0, 255]])))
+        }
+
+        fn look(place: Place, number: u64) -> Option<(u64, u8)> {
+            take(place, number, (64, 64), (1.0, 1.0), card(number)).map(|(n, p)| (n, p.pixels[0][0]))
+        }
+
+        /// Waits for the worker to have made a picture for the place.
+        fn made(place: Place) {
+            let from = Instant::now();
+            while STATES[place as usize].lock().unwrap().made.is_none() {
+                assert!(from.elapsed() < Duration::from_secs(10), "no picture made");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+
+        #[test]
+        fn a_card_that_changes_at_every_look_still_shows() {
+            // (The place no other test of this file draws at.)
+            let place = Place::Middle;
+            forget(place);
+            assert_eq!(look(place, 1), None);
+            made(place);
+            // One present a look, another card each time: the picture of the look before.
+            assert_eq!(look(place, 2), Some((1, 1)));
+            made(place);
+            assert_eq!(look(place, 3), Some((2, 2)));
+            made(place);
+            // It stands: its own, once.
+            assert_eq!(look(place, 3), Some((3, 3)));
+            // Hidden with one made and not shown: that one never shows.
+            assert_eq!(look(place, 4), None);
+            made(place);
+            forget(place);
+            assert_eq!(look(place, 5), None);
+            made(place);
+            assert_eq!(look(place, 5), Some((5, 5)));
+            forget(place);
+        }
     }
 }
 
@@ -1188,7 +1348,8 @@ mod copy {
         let mut drawn = DRAWN[place as usize].lock().unwrap_or_else(|e| e.into_inner());
         let sq = squeeze_of(width, height);
         let output = (width, height, format.0, sq);
-        if drawn.as_ref().is_some_and(|d| d.output != output) {
+        let gone = place == Place::Top && super::TOP_GONE.swap(false, std::sync::atomic::Ordering::AcqRel);
+        if gone || drawn.as_ref().is_some_and(|d| d.output != output) {
             *drawn = None;
         }
         let d = drawn.get_or_insert_with(|| Drawn { output, buffer: None, number: 0, inset: 0, blend: false });
@@ -1270,11 +1431,17 @@ mod copy {
         }
         let (x, y) = match place {
             Place::Middle => super::middle_at((f.Width, f.Height), (width, height)),
-            Place::Corner => super::panels::place((f.Width, f.Height), (width, height), inset),
+            Place::Corner => {
+                super::panels::place((f.Width, f.Height), (width, height), inset, super::standing(Place::Middle))
+            }
             Place::Top => {
-                super::top_at((f.Width, f.Height), (width, height), inset, super::top_is_in_middle())
+                let middle = super::top_is_in_middle();
+                let at = super::top_at((f.Width, f.Height), (width, height), inset, middle);
+                let counter = super::standing(Place::Corner).filter(|_| !middle);
+                super::under_the_counter(at, (f.Width, f.Height), inset, height, counter)
             }
         };
+        super::stands(place, (x, y), (f.Width, f.Height));
         let from = D3D12_TEXTURE_COPY_LOCATION {
             // SAFETY: a borrowed pointer the location never releases.
             pResource: unsafe { std::mem::transmute_copy(buffer) },
@@ -1307,7 +1474,7 @@ mod copy {
         }
     }
 
-    /// The painted picture in `d`, blended over the middle of the output.
+    /// The painted picture in `d`, blended over the output at its place.
     #[allow(clippy::too_many_arguments)]
     fn blended(
         host: &crate::host::Host,
@@ -1325,10 +1492,20 @@ mod copy {
             return None;
         }
         let at = match place {
-            Place::Corner => super::panels::place((f.Width, f.Height), (width, height), (14 * height).div_ceil(941)),
+            Place::Corner => {
+                let margin = (14 * height).div_ceil(941);
+                super::panels::place((f.Width, f.Height), (width, height), margin, super::standing(Place::Middle))
+            }
             Place::Middle => super::middle_at((f.Width, f.Height), (width, height)),
-            Place::Top => ((width - f.Width) / 2, (height - f.Height) / 2),
+            Place::Top => {
+                let gap = (14 * height).div_ceil(941);
+                let middle = super::top_is_in_middle();
+                let at = super::top_at((f.Width, f.Height), (width, height), gap, middle);
+                let counter = super::standing(Place::Corner).filter(|_| !middle);
+                super::under_the_counter(at, (f.Width, f.Height), gap, height, counter)
+            }
         };
+        super::stands(place, at, (f.Width, f.Height));
         super::blend::draw(host, list, back, format, (width, height), buffer, f.RowPitch, at, (f.Width, f.Height))
             .then(|| buffer.clone())
     }
@@ -1362,6 +1539,36 @@ mod tests {
         // Room for the usual one alone, then for neither.
         assert_eq!(scale((700, 480), true), Some(0.75));
         assert_eq!(scale((400, 300), true), None);
+    }
+
+    #[test]
+    fn the_amount_of_the_wait_has_its_words() {
+        use super::WaitDetail::{Full, Minimal, Normal};
+        for (word, detail) in [("minimal", Minimal), (" Full ", Full), ("normal", Normal), ("", Normal), ("all", Normal)] {
+            assert_eq!(super::wait_detail_of(word), detail, "{word}");
+        }
+        assert_eq!([Minimal as u8, Normal as u8, Full as u8], [0, 1, 2]);
+    }
+
+    #[test]
+    fn the_wait_goes_under_a_counter_at_the_top() {
+        let wait = |counter| super::under_the_counter((900, 12), (760, 90), 12, 1440, counter);
+        assert_eq!(wait(None), (900, 12));
+        assert_eq!(wait(Some((21, 21, 300, 50))), (900, 12));
+        assert_eq!(wait(Some((1130, 21, 300, 50))), (900, 83));
+        // No room under it: it stays where it is.
+        assert_eq!(wait(Some((1130, 21, 300, 1350))), (900, 12));
+        assert!(super::touch((0, 0, 10, 10), (9, 9, 10, 10)));
+        assert!(!super::touch((0, 0, 10, 10), (10, 0, 10, 10)));
+    }
+
+    #[test]
+    fn the_settings_menu_stands_at_the_left_edge() {
+        assert_eq!(super::middle_place((680, 1392), (2560, 1440), true), (24, 24));
+        assert_eq!(super::middle_place((510, 1044), (1920, 1080), true), (18, 18));
+        assert_eq!(super::middle_place((680, 1392), (2560, 1440), false), (940, 24));
+        // As wide as the output: at its edge.
+        assert_eq!(super::middle_place((640, 400), (640, 480), true), (0, 40));
     }
 
     #[test]

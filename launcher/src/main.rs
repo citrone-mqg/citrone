@@ -22,6 +22,12 @@
 //!                                                            what the page found wrong in <png>.txt)
 #![cfg_attr(not(test), windows_subsystem = "windows")]
 
+#[cfg(windows)]
+mod care;
+#[cfg(windows)]
+mod library;
+#[cfg(windows)]
+mod updates;
 mod lab;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod launch;
@@ -31,6 +37,10 @@ mod saves;
 mod setup;
 mod logpack;
 mod pad;
+#[cfg(windows)]
+mod pc;
+#[cfg(windows)]
+mod place;
 mod drivercache;
 mod nvheap;
 mod sysinfo;
@@ -54,10 +64,24 @@ const LAB_MARK: &str = "/*LAB*/null";
 const ENGINE_MARK: &str = "/*ENGINE*/null";
 /// Where the page takes what the Lab's settings did when tried here (`lab.rs`, `ui/lab-tried.json`).
 const TRIED_MARK: &str = "/*TRIED*/null";
+/// The page's parts kept in files of their own, and where the page takes each: its looks (last in its
+/// `<style>`) and its functions (in its script, after its own).
+const PARTS: [(&str, &str); 5] = [
+    ("/*CSS*/", include_str!("ui/citrone.css")),
+    ("/*HOME*/", include_str!("ui/home.js")),
+    ("/*CARE*/", include_str!("ui/care.js")),
+    ("/*CHOICES*/", include_str!("ui/choices.js")),
+    ("/*LIBRARY*/", include_str!("ui/library.js")),
+];
+/// The logo, an SVG the page shows as an image: another file in its place is another logo everywhere.
+const LOGO: &str = include_str!("ui/logo.svg");
+const LOGO_MARK: &str = "/*LOGO*/null";
 
-/// The page with the choices, the Italian words and the Lab's settings in it.
+/// The page with its parts, the choices, the Italian words and the Lab's settings in it.
 fn page() -> String {
-    PAGE.replacen(SPEC_MARK, SPEC.trim(), 1).replacen(LANG_IT_MARK, LANG_IT.trim(), 1).replacen(LAB_MARK, lab::LAB.trim(), 1)
+    // The parts first: what is pasted later (words, choices) is never searched for a mark.
+    let page = PARTS.iter().fold(PAGE.replacen(LOGO_MARK, &json_str(LOGO.trim()), 1), |p, (mark, part)| p.replacen(mark, part.trim(), 1));
+    page.replacen(SPEC_MARK, SPEC.trim(), 1).replacen(LANG_IT_MARK, LANG_IT.trim(), 1).replacen(LAB_MARK, lab::LAB.trim(), 1)
         .replacen(ENGINE_MARK, lab::ENGINE.trim(), 1)
         .replacen(TRIED_MARK, lab::TRIED.trim(), 1)
 }
@@ -79,6 +103,8 @@ struct Args {
     uninstall: bool,
     /// `-UninstallNow <folder>`: the removal itself, by a copy of this exe outside the folder.
     uninstall_now: Option<PathBuf>,
+    /// `-Drop <folder>`: started from a copy that was moved; the folder it came from is taken away (`place.rs`).
+    drop: Option<PathBuf>,
 }
 
 /// The commit this exe was built from (`build.rs`), or "unknown".
@@ -108,6 +134,7 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
             "expert" => a.expert = true,
             "after" => a.after = Some(value()?.trim().parse().map_err(|_| format!("{arg} needs a process id"))?),
             "uninstall" => a.uninstall = true,
+            "drop" => a.drop = Some(PathBuf::from(value()?)),
             "uninstallnow" => a.uninstall_now = Some(PathBuf::from(value()?)),
             _ => return Err(format!("Not known: {arg}. Known: -Settings <file>, -Shot <png> [-Page <name>] [-Expert], -After <pid>, -Uninstall.")),
         }
@@ -346,6 +373,13 @@ fn whole_utf8(bytes: &[u8]) -> (String, usize) {
 
 #[cfg(windows)]
 fn main() {
+    // Windows' own folder alone for every DLL asked for by name from here on: one left beside this exe (a
+    // downloads folder) is never loaded. The exe's own imports have the same from its header (build.rs).
+    // SAFETY: a setting of this process', before anything else is loaded.
+    let _ = unsafe {
+        use windows::Win32::System::LibraryLoader::{LOAD_LIBRARY_SEARCH_SYSTEM32, SetDefaultDllDirectories};
+        SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32)
+    };
     let args = match parse_args(std::env::args().skip(1)) {
         Ok(a) => a,
         Err(e) => {
@@ -489,6 +523,16 @@ mod tests {
         // The choices go inside a <script>: nothing in them may close it.
         assert!(!SPEC.to_ascii_lowercase().contains("</script"));
         assert!(SPEC.trim().starts_with("{\"options\":"));
+        // The page's parts: each asked for once, in its place, and none closes the element it goes in.
+        for (mark, part) in PARTS {
+            assert_eq!(PAGE.matches(mark).count(), 1, "{mark}");
+            assert!(!p.contains(mark), "{mark}");
+            let part = part.to_ascii_lowercase();
+            assert!(!part.contains("</script") && !part.contains("</style"), "{mark}");
+        }
+        assert_eq!(PAGE.matches(LOGO_MARK).count(), 1);
+        assert!(!p.contains(LOGO_MARK));
+        assert!(LOGO.trim().ends_with("</svg>") && !LOGO.to_ascii_lowercase().contains("<script"));
         // The controller's pure part, which tests/pad-nav.test.mjs cuts out and runs with node.
         assert_eq!(PAGE.matches("// PAD-PURE-BEGIN").count(), 1);
         assert_eq!(PAGE.matches("// PAD-PURE-END").count(), 1);

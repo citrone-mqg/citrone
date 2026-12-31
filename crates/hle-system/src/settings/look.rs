@@ -38,8 +38,8 @@ pub(super) struct Place {
     pub(super) choosing: Option<usize>,
     /// The last input came from a pad: its buttons are shown at the foot.
     pub(super) pad: bool,
-    /// The compact menu's level: 0 the sections, 1 a section's rows.
-    pub(super) level: u8,
+    /// What the menu at the left edge keeps while it is open.
+    pub(super) own: compact::Own,
 }
 
 /// A row of a tab: an option (an index into the state's) or the menu's style.
@@ -66,6 +66,8 @@ pub(super) enum Item {
     Quit,
     /// Keyboard driving (takes effect after a restart).
     KeyboardDriving,
+    /// Looks for the option that spoils the picture (`super::culprit`).
+    Culprit,
 }
 
 struct Section {
@@ -103,7 +105,7 @@ const LAYOUT: &[(&str, &[(&str, &[&str])])] = &[
     (
         "look.tab.hud",
         &[
-            ("look.section.indicators", &["+advisor"]),
+            ("look.section.indicators", &["+advisor", "+panel_wait_detail"]),
             (
                 "look.section.panels",
                 &["+panel_shown", "+perf_overlay", "+panel_corner", "+panel_scale", "+panel_opacity", "+panel_color"],
@@ -246,7 +248,6 @@ fn t(key: &str) -> &str {
     hle_core::i18n::text(key)
 }
 
-/// The new look's share of a press: `act`, the actions pressed or repeating.
 /// How many values a row has and the index of the one it has, in the order
 /// the help lists them; none for a row whose value is not chosen here.
 fn values_of(s: &State, item: &Item) -> Option<(usize, usize)> {
@@ -305,15 +306,17 @@ fn set_to(s: &mut State, item: Item, to: usize) {
             }
         }
         Item::KeyboardDriving => menu::set_keyboard_driving(s, to != 0),
-        Item::Restart | Item::Quit | Item::Export | Item::Import => {}
+        Item::Restart | Item::Quit | Item::Export | Item::Import | Item::Culprit => {}
     }
 }
 
 /// The new look's share of a press: `act`, the actions pressed or repeating.
 pub(super) fn act_on(s: &mut State, act: u32) {
-    if compact::on() && compact::act(s, act) {
-        return;
-    }
+    if compact::on() { compact::act_on(s, act) } else { take(s, act) }
+}
+
+/// A press in the tab and on the row the cursor is on.
+fn take(s: &mut State, act: u32) {
     let tabs = tabs(s);
     let n = tabs.len();
     s.menu.look.row.resize(n, 0);
@@ -400,6 +403,11 @@ pub(super) fn act_on(s: &mut State, act: u32) {
                     menu::quit(s, quit_armed, menu::end_title);
                 }
             }
+            Some(Item::Culprit) => {
+                if act & CONFIRM != 0 {
+                    super::culprit::start(s);
+                }
+            }
             Some(Item::Style) => {
                 if act & RESET == 0 || menu::classic(s) {
                     menu::switch_style(s);
@@ -440,7 +448,8 @@ pub(super) fn act_on(s: &mut State, act: u32) {
             Some(&Item::Start(i)) => {
                 let n = super::extra::STARTS[i].values.len();
                 let now = super::extra::current(s, i);
-                let to = if act & RESET != 0 { 0 } else if back { (now + n - 1) % n } else { (now + 1) % n };
+                let default = super::extra::default_of(&super::extra::STARTS[i]);
+                let to = if act & RESET != 0 { default } else if back { (now + n - 1) % n } else { (now + 1) % n };
                 super::extra::set(s, i, to);
             }
             Some(Item::See) => {
@@ -630,6 +639,14 @@ fn view(s: &State) -> View {
                     dim: false,
                     pending: false,
                 },
+                Item::Culprit => Line::Row {
+                    label: t("culprit.label").to_owned(),
+                    value: t("culprit.value").to_owned(),
+                    values: vec![t("culprit.value").to_owned()],
+                    control: Control::Choice,
+                    dim: false,
+                    pending: false,
+                },
                 Item::KeyboardDriving => {
                     let on = mouse::keyboard_driving_wanted();
                     let pending = on != crate::vehicle::keyboard_driving();
@@ -764,6 +781,9 @@ fn view(s: &State) -> View {
             Vec::new(),
             Vec::new(),
         ),
+        Some(Item::Culprit) => {
+            (t("culprit.label").to_owned(), t("culprit.about").to_owned(), Vec::new(), Vec::new())
+        }
         Some(Item::KeyboardDriving) => (
             t("controls.keyboard_driving.label").to_owned(),
             t("controls.about.keyboard_driving").to_owned(),

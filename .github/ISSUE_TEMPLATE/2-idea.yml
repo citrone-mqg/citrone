@@ -1,0 +1,29 @@
+name: An idea
+description: Something Citrone could do, or do better.
+labels: [idea]
+body:
+  - type: textarea
+    id: need
+    attributes:
+      label: What would you like to do that you cannot do today?
+      description: The need first, the solution after. It helps to find the simplest way.
+    validations:
+      required: true
+  - type: dropdown
+    id: where
+    attributes:
+      label: Where?
+      options:
+        - Launcher
+        - Menu in the game (F10)
+        - Counter (F9) and loading panel
+        - Speed
+        - Picture
+        - Controls
+        - Installation
+        - Guides
+  - type: textarea
+    id: how
+    attributes:
+      label: How do you picture it?
+      description: Words, a sketch, a picture of another program that does it well.

@@ -1,209 +1,172 @@
-//! The small performance panel, painted: the frame thread only records frame times ([`frame`]); a
-//! thread of its own paints the panel twice a second (GDI, Windows' own fonts) into a picture the
-//! overlay blends over the output. The drawing is the author's own, ported from his panels for
-//! other trees (`painted/*`).
+//! The performance counter, painted on a thread of its own ([`paint_loop`]): twice a second it
+//! takes the frames the present noted ([`super::perf`]), asks for the other figures ([`watch`]) and
+//! paints the stage that shows (GDI, Windows' own fonts) into a picture the overlay blends over the
+//! output. The present hands over a frame's time and nothing else. A picture like the one that
+//! shows is not shown again. The drawing is the author's own, ported from his panels for other
+//! trees (`painted/*`).
 
 mod canvas;
+mod full;
+mod judge;
 mod paint;
 mod small;
+mod text;
+mod watch;
 
-use std::collections::VecDeque;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::{Receiver, Sender};
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+use std::thread::Thread;
+use std::time::Duration;
 
-use paint::Snapshot;
+use super::perf::{self, Size};
+use watch::Watch;
 
-/// How often the panel is painted anew.
+/// How often the counter is painted anew.
 const EVERY: Duration = Duration::from_millis(500);
-/// What the 1 % low is of.
-const MINUTE_MS: f64 = 60_000.0;
-/// After the panel opens, frames are not counted for this long (the first frames after a load or
-/// a switch are not the game's usual ones).
-const WARM_MS: f64 = 2000.0;
-/// The shortest while a rate is figured over.
-const MIN_RATE_MS: f64 = 100.0;
+/// The first look after the thread starts: a rate needs a few frames.
+const FIRST: Duration = Duration::from_millis(150);
+/// And while the output's size is not known: the present tells it as it asks for the first picture.
+const SOON: Duration = Duration::from_millis(80);
 
-/// The output's size the panel was last asked for, as `width << 32 | height` (0: not yet).
+/// The output's size the counter was last asked for, as `width << 32 | height` (0: not yet).
 static OUTPUT: AtomicU64 = AtomicU64::new(0);
 
-/// The frames recorded while the panel shows.
-struct Recorder {
-    start: Instant,
-    /// The last minute's counted frames: when each ended (ms since `start`) and its time.
-    minute: VecDeque<(f64, f32)>,
-    /// The presents' count and the time at the last paint, and the title's frames since.
-    counts: (u64, f64, u32),
-    last_paint: f64,
-    /// When the last frame was noted.
-    last_frame: Option<Instant>,
-    to_paint: Sender<Snapshot>,
+/// The painting thread, while there is one. Its lock is held as the counter's size changes and as a
+/// picture is shown, so that what was painted for the size left is not shown after.
+static PAINTER: Mutex<Option<Thread>> = Mutex::new(None);
+/// Whether there is one: all that a frame reads.
+static PAINTS: AtomicBool = AtomicBool::new(false);
+
+pub(super) fn lock() -> MutexGuard<'static, Option<Thread>> {
+    PAINTER.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-static RECORDER: Mutex<Option<Recorder>> = Mutex::new(None);
-
-/// One of the title's frames reached the host's present, while the small panel shows.
-pub(super) fn frame(presents: u64) {
-    let mut held = RECORDER.lock().unwrap_or_else(|e| e.into_inner());
-    // The size is read again under the lock that hiding the panel takes: a present that read it
-    // before F9 turned the panel off must not make a record (and a thread) anew.
-    if super::perf::size() != super::perf::Size::Small {
+/// A frame was noted while the counter shows: starts the painting thread if there is none.
+pub(super) fn begin() {
+    if PAINTS.load(Ordering::Acquire) {
         return;
     }
-    let r = held.get_or_insert_with(|| Recorder {
-        start: Instant::now(),
-        minute: VecDeque::new(),
-        counts: (presents, 0.0, 0),
-        last_paint: -1e9,
-        last_frame: None,
-        to_paint: painter(),
-    });
-    let at = Instant::now();
-    let now = at.duration_since(r.start).as_secs_f64() * 1000.0;
-    // (The time since the last frame: none at the first.)
-    let ms = r
-        .last_frame
-        .replace(at)
-        .map_or(0.0, |last| at.duration_since(last).as_secs_f32() * 1000.0);
-    r.counts.2 += 1;
-    if ms > 0.0 && now >= WARM_MS {
-        r.minute.push_back((now, ms));
-        while r.minute.front().is_some_and(|f| now - f.0 > MINUTE_MS) {
-            r.minute.pop_front();
-        }
-    }
-    // (Not at the first frames: a rate over a few milliseconds is not one.)
-    if now - r.last_paint < EVERY.as_secs_f64() * 1000.0 || now - r.counts.1 < MIN_RATE_MS {
+    let mut painter = lock();
+    // (The size is read again under the lock that hiding the counter takes.)
+    if PAINTS.load(Ordering::Acquire) || perf::size() == Size::Off {
         return;
     }
-    r.last_paint = now;
-    let snapshot = r.snapshot(now, presents);
-    let _ = r.to_paint.send(snapshot);
-}
-
-/// F9 or the menu changed the panel's size to `size`: the record goes with the panel.
-pub(super) fn sized(size: super::perf::Size) {
-    // Under the record's lock, with the painting thread's showing the picture: what it paints for
-    // the size left is not shown after this.
-    let mut held = RECORDER.lock().unwrap_or_else(|e| e.into_inner());
-    if size != super::perf::Size::Small {
-        *held = None;
-    }
-    if size == super::perf::Size::Off {
-        super::hide_corner();
+    // (Not tried again if it does not start.)
+    PAINTS.store(true, Ordering::Release);
+    match std::thread::Builder::new().name("hle-perf-panel".into()).spawn(paint_loop) {
+        Ok(thread) => *painter = Some(thread.thread().clone()),
+        Err(e) => tracing::warn!(error = %e, "overlay: no thread to paint the performance counter"),
     }
 }
 
-impl Recorder {
-    fn snapshot(&mut self, now: f64, presents: u64) -> Snapshot {
-        // Rates over the last paint's while.
-        let (presents0, at0, frames) = self.counts;
-        let secs = ((now - at0) / 1000.0).max(0.001);
-        let title = f64::from(frames) / secs;
-        let screen = (presents - presents0) as f64 / secs;
-        self.counts = (presents, now, 0);
-        let lows = super::perf::frame_lows(self.minute.iter().map(|f| f.1));
-        let (times, _, amd, streamline) = super::perf::generation();
-        let (_, height) = output();
-        Snapshot {
-            fps: title,
-            frame_ms: if title > 0.0 { 1000.0 / title } else { 0.0 },
-            low1_fps: lows.map_or(0.0, |[ms, _, _]| 1000.0 / f64::from(ms)),
-            generation: (times, amd),
-            // (Through Streamline our presents are the title's: the generated ones are its own.)
-            screen_fps: if times > 1 && streamline {
-                title * f64::from(times)
-            } else if times > 1 {
-                screen
-            } else {
-                title
-            },
-            counted: lows.is_some(),
-
-            height,
-        }
+/// The counter's size changed, under [`lock`]: the thread paints the new one now, or ends.
+pub(super) fn wake(painter: &MutexGuard<'static, Option<Thread>>) {
+    if let Some(thread) = painter.as_ref() {
+        thread.unpark();
     }
 }
 
-fn output() -> (u32, u32) {
+fn output() -> Option<(u32, u32)> {
     match OUTPUT.load(Ordering::Relaxed) {
-        0 => (1920, 1080),
-        v => ((v >> 32) as u32, v as u32),
+        0 => None,
+        v => Some(((v >> 32) as u32, v as u32)),
     }
+}
+
+/// Whether the full panel is the one of rows of text, drawn by the present: `HLE_UI=classic`.
+fn classic() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var("HLE_UI").is_ok_and(|v| v.trim().eq_ignore_ascii_case("classic")))
 }
 
 /// A painted picture: its size and straight-alpha pixels.
 type Strip = Arc<(u32, u32, Vec<[u8; 4]>)>;
 
-/// Starts the painting thread; it ends when the recorder (the sender) goes.
-fn painter() -> Sender<Snapshot> {
-    let (to, from) = std::sync::mpsc::channel::<Snapshot>();
-    let _ = std::thread::Builder::new()
-        .name("hle-perf-panel".into())
-        .spawn(move || paint_loop(from));
-    to
+/// What was shown last, and for which output.
+enum Shown {
+    Painted(Strip, (u32, u32)),
+    Text(super::Panel),
 }
 
-fn paint_loop(from: Receiver<Snapshot>) {
-    while let Ok(mut s) = from.recv() {
-        // Only the newest.
-        while let Ok(newer) = from.try_recv() {
-            s = newer;
-        }
-        if RECORDER.lock().unwrap_or_else(|e| e.into_inner()).is_none() {
-            continue;
-        }
-        let mut canvas = small::paint(&s, s.height);
-        shade(&mut canvas.px, canvas.w, |_| 0.9 * super::panels::opacity());
-        let strip = Arc::new((canvas.w, canvas.h, straight(&canvas.px)));
-        // Under the record's lock, which a change of size takes: a picture made as the panel is
-        // hidden is not shown after.
-        let held = RECORDER.lock().unwrap_or_else(|e| e.into_inner());
-        if held.is_some() && super::perf::size() == super::perf::Size::Small {
-            super::show_painted_in_corner(shows(strip));
-        }
+/// The painting thread: until the counter is off.
+fn paint_loop() {
+    let mut watch = Watch::new();
+    let mut shown: Option<Shown> = None;
+    // The game's threads come before it: it may be a moment late.
+    #[cfg(windows)]
+    // SAFETY: this thread's own priority.
+    unsafe {
+        use windows::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL};
+        let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
     }
-}
-
-/// The background's colour gradient under a premultiplied picture `w` wide, `strength(row)` (0 to
-/// 1) at each row.
-fn shade(px: &mut [u8], w: u32, strength: impl Fn(usize) -> f32) {
-    // The colour chosen in the menu, at the picture's corners (top left, top right, bottom left,
-    // bottom right).
-    let colour = super::panels::background();
-    let rows = px.len() / (w as usize * 4).max(1);
-    for (y, row) in px.chunks_exact_mut((w * 4) as usize).enumerate() {
-        let s = strength(y).clamp(0.0, 1.0);
-        if s <= 0.0 {
-            continue;
-        }
-        let fy = y as f32 / rows.max(2).saturating_sub(1) as f32;
-        for (x, p) in row.chunks_exact_mut(4).enumerate() {
-            let fx = x as f32 / w.max(2).saturating_sub(1) as f32;
-            let a = f32::from(p[3]) / 255.0;
-            let under = s * (1.0 - a);
-            for i in 0..3 {
-                let top = colour[0][i] + (colour[1][i] - colour[0][i]) * fx;
-                let bottom = colour[2][i] + (colour[3][i] - colour[2][i]) * fx;
-                let at = top + (bottom - top) * fy;
-                p[i] = (f32::from(p[i]) + under * at).round().min(255.0) as u8;
+    // The width the full panel took, painted and as text: it does not narrow while it shows.
+    let (mut across, mut columns) = (0.0f32, text::COLUMNS);
+    std::thread::park_timeout(FIRST);
+    loop {
+        let size = {
+            let mut painter = lock();
+            let size = perf::size();
+            if size == Size::Off {
+                *painter = None;
+                PAINTS.store(false, Ordering::Release);
+                return;
             }
-            p[3] = ((a + under) * 255.0).round() as u8;
+            size
+        };
+        // (Off and shown again between two looks: a new session, as if the thread had ended.)
+        if watch.session() != perf::session() {
+            (watch, shown) = (Watch::new(), None);
         }
+        let output = output();
+        let s = watch.look(size, output);
+        let new = if size == Size::Full && classic() {
+            let panel = text::panel(&s, &watch::pools()).fit(columns);
+            columns = panel.columns;
+            Shown::Text(panel)
+        } else {
+            let canvas = if size == Size::Full {
+                let (canvas, took) = full::paint(&s, across);
+                across = took;
+                canvas
+            } else {
+                small::paint(&s, size)
+            };
+            let strip = Arc::new((canvas.w, canvas.h, straight(&canvas.px)));
+            Shown::Painted(strip, output.unwrap_or((1920, 1080)))
+        };
+        let same = match (&shown, &new) {
+            (Some(Shown::Painted(a, o)), Shown::Painted(b, p)) => o == p && a == b,
+            (Some(Shown::Text(a)), Shown::Text(b)) => a == b,
+            _ => false,
+        };
+        if !same {
+            let _painter = lock();
+            if perf::size() == size {
+                match &new {
+                    Shown::Painted(strip, output) => super::show_painted_in_corner(shows(strip.clone(), *output)),
+                    Shown::Text(panel) => super::show_in_corner(panel.clone()),
+                }
+                shown = Some(new);
+            }
+        }
+        // (Rows of text are the same for every output, which is not told for them.)
+        let soon = output.is_none() && matches!(shown, Some(Shown::Painted(..)));
+        std::thread::park_timeout(if soon { SOON } else { EVERY });
     }
 }
 
-/// Premultiplied RGBA bytes as straight-alpha pixels.
+/// Premultiplied RGBA bytes as straight-alpha pixels. A clear one has the ground's colour: where
+/// the picture is copied and not blended (a back buffer the pass cannot blend over), its round
+/// corners are square ones.
 fn straight(px: &[u8]) -> Vec<[u8; 4]> {
+    let [r, g, b] = super::panels::background();
     px.chunks_exact(4)
         .map(|p| {
             let a = p[3];
             if a == 0 {
-                [0, 0, 0, 0]
+                [r, g, b, 0]
             } else {
-                let un =
-                    |c: u8| ((u32::from(c) * 255 + u32::from(a) / 2) / u32::from(a)).min(255) as u8;
+                let un = |c: u8| ((u32::from(c) * 255 + u32::from(a) / 2) / u32::from(a)).min(255) as u8;
                 [un(p[0]), un(p[1]), un(p[2]), a]
             }
         })
@@ -211,9 +174,8 @@ fn straight(px: &[u8]) -> Vec<[u8; 4]> {
 }
 
 /// A painter for the overlay giving `strip`, if it was painted for that output.
-fn shows(strip: Strip) -> super::Painter {
-    let painted_for = output();
-    Arc::new(move |w, h| {
+fn shows(strip: Strip, painted_for: (u32, u32)) -> super::Painter {
+    Arc::new(move |w: u32, h: u32| {
         OUTPUT.store((u64::from(w) << 32) | u64::from(h), Ordering::Relaxed);
         // (Whether it fits is the overlay's to say, once squeezed as the picture is.)
         ((w, h) == painted_for && strip.1 > 0).then(|| (strip.0, strip.1, strip.2.clone()))
@@ -222,82 +184,134 @@ fn shows(strip: Strip) -> super::Painter {
 
 #[cfg(test)]
 mod tests {
+    use hle_core::palette;
+
+    use super::judge::{Level, Limit, Warning};
+    use super::paint::{Memory, Snapshot};
     use super::*;
 
-    /// A recorder with `frames` counted frames in its last minute, as 10 ms ones.
-    fn recorder_with(frames: usize) -> Recorder {
-        let (to_paint, _) = std::sync::mpsc::channel();
-        Recorder {
-            start: Instant::now(),
-            minute: (0..frames).map(|i| (i as f64, 10.0)).collect(),
-            counts: (0, 0.0, 0),
-            last_paint: -1e9,
-            last_frame: None,
-            to_paint,
+    const GB: u64 = 1 << 30;
+
+    /// Made-up figures of a good moment.
+    fn good(height: u32) -> Snapshot {
+        Snapshot {
+            height,
+            fps: Some(62.0),
+            lows: Some([24.4, 38.0, 71.5]),
+            times: (0..300).map(|i| 15.0 + (i * 37 % 11) as f32 * 0.35 + if i % 71 == 70 { 17.0 } else { 0.0 }).collect(),
+            card: Some(97.0),
+            processor: Some(41.0),
+            copied: Some(12.0),
+            memory: Some(Memory {
+                used: 11 * GB,
+                budget: 15 * GB,
+                target: 14 * GB,
+                shared: GB / 2,
+                kinds: [6 * GB, 2 * GB, 3 * GB],
+                level: Level::Plain,
+            }),
+            commit: 31 * GB,
+            chain: Some("1706x960 > FSR > 2560x1440".into()),
+            labels: vec!["FSR".into(), "HDR".into(), "RT".into()],
+            pipelines: [60_619, 0, 0],
+            limit: Some(Limit::Card),
+            maker: Some(("AMD Radeon RX 7800 XT".into(), "driver 32.0.21025.1024, Citrone 1.0.0".into())),
+            ..Snapshot::default()
         }
     }
 
-    /// The 1 % low is shown from 100 frames and includes the whole slow tail.
-    #[test]
-    fn low_needs_enough_frames() {
-        assert!(!recorder_with(0).snapshot(1000.0, 0).counted);
-        assert!(!recorder_with(1).snapshot(1000.0, 0).counted);
-        assert!(!recorder_with(99).snapshot(1000.0, 0).counted);
-        assert!(recorder_with(100).snapshot(1000.0, 0).counted);
-        let mut r = recorder_with(200);
-        r.minute[0].1 = 90.0;
-        assert_eq!(r.snapshot(2000.0, 0).low1_fps, 20.0);
+    /// And of a bad one: few frames, generated ones, the memory past the target, pipelines made.
+    fn bad(height: u32) -> Snapshot {
+        let good = good(height);
+        Snapshot {
+            fps: Some(27.0),
+            speed: Level::Warn,
+            shown: Some((54.0, false)),
+            lows: Some([62.0, 118.0, 196.0]),
+            times: good.times.iter().map(|ms| ms * 2.2).collect(),
+            memory: good.memory.map(|m| Memory { used: 14 * GB + GB / 2, level: Level::Bad, kinds: [9 * GB, 2 * GB, 7 * GB / 2], ..m }),
+            labels: vec!["FSR".into(), "FSR FG x2".into(), "RT".into()],
+            pipelines: [58_200, 2, 412],
+            limit: Some(Limit::Memory),
+            warnings: vec![Warning::Memory, Warning::Shaders, Warning::FewFrames],
+            ..good
+        }
     }
 
-    /// The panel over a grey picture, at several screens' sizes, written where
-    /// `HLE_PANEL_PICTURES` says (nothing is written without it).
+    fn paint(s: &Snapshot, size: Size) -> canvas::Canvas {
+        if size == Size::Full { full::paint(s, 0.0).0 } else { small::paint(s, size) }
+    }
+
+    /// No figure moves the panel: the same size with one digit or three, and with no figure yet.
+    #[test]
+    fn a_stage_keeps_its_size_as_the_figures_change() {
+        for size in [Size::Fps, Size::Line, Size::Full] {
+            let of = |fps: Option<f32>, busy: f32| {
+                let c = paint(&Snapshot { fps, card: Some(busy), ..good(1440) }, size);
+                (c.w, c.h)
+            };
+            let usual = of(Some(62.0), 97.0);
+            assert_eq!(of(Some(111.0), 100.0), usual, "{size:?}");
+            assert_eq!(of(Some(8.0), 1.0), usual, "{size:?}");
+            assert_eq!(of(None, 50.0), usual, "{size:?}");
+        }
+    }
+
+    #[test]
+    fn the_stages_grow_and_fit_a_small_screen() {
+        for (w, h) in [(1280u32, 720u32), (1920, 1080), (2560, 1440), (3840, 2160)] {
+            let [fps, line, full] = [Size::Fps, Size::Line, Size::Full].map(|size| paint(&bad(h), size));
+            assert!(fps.w < line.w && line.h < full.h, "{w}x{h}");
+            assert!(line.w <= w && full.h <= h, "{w}x{h}: {}x{}, {}x{}", line.w, line.h, full.w, full.h);
+        }
+    }
+
+    #[test]
+    fn the_text_panel_has_the_same_figures() {
+        let pools = [(crate::hostmem::Pool::Streamed, 6 * GB), (crate::hostmem::Pool::RayTracing, 2 * GB)];
+        let panel = text::panel(&bad(1080), &pools);
+        let said: Vec<&str> = panel.rows.iter().flat_map(|r| &r.spans).map(|s| s.text.as_str()).collect();
+        for wanted in ["27", "(54)", "37.0 ms", "14.5 / 14.0 / 15.0 GB", "6.0 GB"] {
+            assert!(said.contains(&wanted), "{wanted} in {said:?}");
+        }
+    }
+
+    #[test]
+    fn a_clear_pixel_has_the_grounds_colour() {
+        let [r, g, b] = super::super::panels::background();
+        assert_eq!(straight(&[0, 0, 0, 0, 50, 25, 0, 128]), [[r, g, b, 0], [100, 50, 0, 128]]);
+    }
+
+    /// Every stage with made-up figures over a plain picture, half dark and half bright, at several
+    /// screens' sizes, written where `HLE_PANEL_PICTURES` says (nothing is written without it).
     #[test]
     fn pictures() {
         let Some(dir) = std::env::var_os("HLE_PANEL_PICTURES") else {
             return;
         };
-        for (w, h) in [
-            (1280u32, 720u32),
-            (1920, 1080),
-            (2560, 1440),
-            (3840, 2160),
-            (2560, 1600),
-        ] {
-            let s = Snapshot {
-                fps: 60.0,
-                frame_ms: 16.7,
-                low1_fps: 56.0,
-                generation: (2, false),
-                screen_fps: 120.0,
-                counted: true,
-                height: h,
-            };
-            let mut canvas = small::paint(&s, h);
-            shade(&mut canvas.px, canvas.w, |_| {
-                0.9 * super::super::panels::opacity()
-            });
-            let shown = straight(&canvas.px);
-            let mut px = vec![[70u8, 80, 90]; (w * h) as usize];
-            let (x0, y0) =
-                super::super::panels::place((canvas.w, canvas.h), (w, h), (14 * h).div_ceil(941));
-            for y in 0..canvas.h.min(h.saturating_sub(y0)) {
-                for x in 0..canvas.w.min(w.saturating_sub(x0)) {
-                    let [r, g, b, a] = shown[(y * canvas.w + x) as usize];
-                    let d = &mut px[((y0 + y) * w + x0 + x) as usize];
-                    let mix = |o: u8, c: u8| {
-                        ((u32::from(c) * u32::from(a) + u32::from(o) * (255 - u32::from(a))) / 255)
-                            as u8
-                    };
-                    *d = [mix(d[0], r), mix(d[1], g), mix(d[2], b)];
+        for (w, h) in [(1920u32, 1080u32), (2560, 1440), (3840, 2160), (3440, 1440)] {
+            for (name, size) in [("1-fps", Size::Fps), ("2-line", Size::Line), ("3-full", Size::Full)] {
+                for (how, s) in [("good", good(h)), ("bad", bad(h))] {
+                    let canvas = paint(&s, size);
+                    let shown = straight(&canvas.px);
+                    let mut px: Vec<palette::Rgb> = (0..w * h)
+                        .map(|i| if i / w < h / 3 { palette::SOFT } else { palette::RAISED })
+                        .collect();
+                    let (x0, y0) =
+                        super::super::panels::place((canvas.w, canvas.h), (w, h), (14 * h).div_ceil(941), None);
+                    for y in 0..canvas.h.min(h.saturating_sub(y0)) {
+                        for x in 0..canvas.w.min(w.saturating_sub(x0)) {
+                            let [r, g, b, a] = shown[(y * canvas.w + x) as usize];
+                            let under = &mut px[((y0 + y) * w + x0 + x) as usize];
+                            *under = palette::laid_on([r, g, b], f64::from(a) / 255.0, *under);
+                        }
+                    }
+                    let mut out = format!("P6 {w} {h} 255\n").into_bytes();
+                    out.extend(px.iter().flatten());
+                    let file = std::path::Path::new(&dir).join(format!("f9-{name}-{how}-{w}x{h}.ppm"));
+                    std::fs::write(file, out).expect("written");
                 }
             }
-            let mut out = format!("P6 {w} {h} 255\n").into_bytes();
-            out.extend(px.iter().flatten());
-            std::fs::write(
-                std::path::Path::new(&dir).join(format!("small-{w}x{h}.ppm")),
-                out,
-            )
-            .expect("written");
         }
     }
 }

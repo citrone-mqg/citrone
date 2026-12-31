@@ -8,9 +8,8 @@
 //!   licence, version) and the manifest `res/hle-launcher.manifest` (runs as the user, no
 //!   administrator rights; Windows 10 and 11), its version written in as the exe's. Compiled by the Windows SDK's `rc.exe` (the SDK is
 //!   needed for the engine anyway); without it a warning, and the exe has no resources.
-//! - its icon, when this PC has one: `HLE_LAUNCHER_ICON` (a path), else `%LOCALAPPDATA%\hle\icon.ico` (the
-//!   one Diagnostics › This launcher › Launcher icon picks). The picture is never in the repository: a build without one
-//!   has Windows' plain icon, and the window still shows the one picked on its PC.
+//! - its icon: Citrone's own, put together here from the pictures in `assets/icon` (`own_icon`), or the .ico that
+//!   `HLE_LAUNCHER_ICON` names. The one Diagnostics › This launcher › Launcher icon picks is shown by the window alone.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -42,19 +41,57 @@ fn rc_str(s: &str) -> String {
     format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\"\""))
 }
 
-/// The icon for the exe, outside the repository (see the top), when it is there and is an .ico.
-fn icon_file() -> Option<PathBuf> {
+/// The sizes Windows asks for, from the small one of a title bar to the large one of a folder; each is drawn
+/// for its size (the small ones have fewer lines).
+const ICON_SIZES: [u32; 9] = [16, 20, 24, 32, 40, 48, 64, 128, 256];
+
+/// Citrone's icon, an .ico written in `out` from `assets/icon/citrone-<size>.png`: a header, one entry for
+/// each picture, then the pictures as they are (Windows reads PNG inside an .ico since Vista).
+fn own_icon(out: &Path) -> Option<PathBuf> {
+    let from = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("assets").join("icon");
+    let mut pictures = Vec::new();
+    for size in ICON_SIZES {
+        let file = from.join(format!("citrone-{size}.png"));
+        println!("cargo:rerun-if-changed={}", file.display());
+        match std::fs::read(&file) {
+            // The width in a PNG's first block: the picture is the size its name says.
+            Ok(b) if b.len() > 24 && b.starts_with(b"\x89PNG") && b[16..20] == size.to_be_bytes() => pictures.push((size, b)),
+            _ => println!("cargo:warning={} is not a picture of {size} points: left out of the icon", file.display()),
+        }
+    }
+    if pictures.is_empty() {
+        return None;
+    }
+    let mut ico = vec![0, 0, 1, 0];
+    ico.extend((pictures.len() as u16).to_le_bytes());
+    let mut at = 6 + 16 * pictures.len() as u32;
+    for (size, b) in &pictures {
+        // 256 is written 0; no palette; one plane of 32 bits; the picture's length and its place.
+        ico.extend([(size % 256) as u8, (size % 256) as u8, 0, 0, 1, 0, 32, 0]);
+        ico.extend((b.len() as u32).to_le_bytes());
+        ico.extend(at.to_le_bytes());
+        at += b.len() as u32;
+    }
+    for (_, b) in &pictures {
+        ico.extend(b);
+    }
+    let file = out.join("citrone.ico");
+    std::fs::write(&file, ico).ok()?;
+    Some(file)
+}
+
+/// The icon for the exe: the .ico `HLE_LAUNCHER_ICON` names, when it is one, else Citrone's own.
+fn icon_file(out: &Path) -> Option<PathBuf> {
     println!("cargo:rerun-if-env-changed=HLE_LAUNCHER_ICON");
-    let path = match std::env::var_os("HLE_LAUNCHER_ICON").filter(|p| !p.is_empty()) {
-        Some(p) => PathBuf::from(p),
-        None => PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("hle").join("icon.ico"),
-    };
+    let named = std::env::var_os("HLE_LAUNCHER_ICON").filter(|p| !p.is_empty()).map(PathBuf::from);
+    named.and_then(named_icon).or_else(|| own_icon(out))
+}
+
+fn named_icon(path: PathBuf) -> Option<PathBuf> {
     // Watched only when it is there: a path that is not would make every build build this again.
     // (One put there later is taken by the next build that runs this, as after a change of build.rs.)
     if !path.is_file() {
-        if std::env::var_os("HLE_LAUNCHER_ICON").is_some_and(|p| !p.is_empty()) {
-            println!("cargo:warning=HLE_LAUNCHER_ICON names {}, which is not a file: hle-launcher.exe is built without an icon", path.display());
-        }
+        println!("cargo:warning=HLE_LAUNCHER_ICON names {}, which is not a file: hle-launcher.exe keeps its own icon", path.display());
         return None;
     }
     println!("cargo:rerun-if-changed={}", path.display());
@@ -62,7 +99,7 @@ fn icon_file() -> Option<PathBuf> {
     // An .ico: reserved 0, type 1, at least one picture.
     let ok = head.len() > 22 && head[..4] == [0, 0, 1, 0] && u16::from_le_bytes([head[4], head[5]]) > 0;
     if !ok {
-        println!("cargo:warning={} is not an .ico file: hle-launcher.exe is built without an icon", path.display());
+        println!("cargo:warning={} is not an .ico file: hle-launcher.exe keeps its own icon", path.display());
     }
     ok.then_some(path)
 }
@@ -170,7 +207,7 @@ fn resources(commit: &str, version: &str) {
             Err(e) => Err(format!("{} did not start: {e}", rc.display())),
         }
     };
-    let icon = icon_file();
+    let icon = icon_file(&out);
     let built = match compile(icon.as_deref()) {
         Err(e) if icon.is_some() => {
             println!("cargo:warning={e} with the icon {}: built without it", icon.as_deref().map(Path::display).map(|d| d.to_string()).unwrap_or_default());
@@ -196,5 +233,10 @@ fn main() {
     }
     let version = version();
     println!("cargo:rustc-env=HLE_LAUNCHER_VERSION={version}");
+    // The DLLs the exe imports come from Windows' own folder alone (LOAD_LIBRARY_SEARCH_SYSTEM32), never from the
+    // folder the exe is in; main() asks the same for those loaded later.
+    if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
+        println!("cargo:rustc-link-arg-bins=/DEPENDENTLOADFLAG:0x800");
+    }
     resources(commit, &version);
 }

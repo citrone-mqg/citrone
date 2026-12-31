@@ -402,9 +402,60 @@ pub(crate) fn line(a: &crate::hostmem::Account, kept: u64) -> String {
     )
 }
 
+/// The most of the card's memory this run has used, for the launcher, which says before the next start how
+/// much the same picture takes: `%LOCALAPPDATA%/hle/card-memory.txt`, lines `name=value`.
+///
+/// Called with every frame line (one in five seconds). Written only after two minutes in play, so that a run
+/// that stopped at the title's menu does not leave its small figure, and again only when the peak grew by
+/// 64 MB; by a thread of its own, so no frame waits for the disk.
+pub(crate) fn remember_use(used: u64, budget: u64) {
+    static PEAK: AtomicU64 = AtomicU64::new(0);
+    static WRITTEN: AtomicU64 = AtomicU64::new(0);
+    static LINES_IN_PLAY: AtomicU64 = AtomicU64::new(0);
+    let peak = PEAK.fetch_max(used, Relaxed).max(used);
+    if !crate::playtime::in_play() || LINES_IN_PLAY.fetch_add(1, Relaxed) < 24 || peak < WRITTEN.load(Relaxed) + (64 << 20) {
+        return;
+    }
+    WRITTEN.store(peak, Relaxed);
+    let Some(folder) = std::env::var_os("LOCALAPPDATA").map(std::path::PathBuf::from).filter(|p| p.is_absolute()) else { return };
+    let when = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    let text = peak_text(peak, budget, when, &std::env::var("HLE_CARD_MEMORY_NOTE").unwrap_or_default());
+    let _ = std::thread::Builder::new().name("card-memory".to_owned()).spawn(move || {
+        // Whole or not at all: written beside, then put in its place.
+        let file = folder.join("hle").join("card-memory.txt");
+        let new = file.with_extension("txt.new");
+        if std::fs::write(&new, text).and_then(|()| std::fs::rename(&new, &file)).is_err() {
+            tracing::debug!("card memory: the most used was not written for the launcher");
+        }
+    });
+}
+
+/// The file [`remember_use`] writes. `note` is what the launcher asked to keep with it: the choices the run was
+/// started with, `name=value` and `;` between them, given back as they are (small letters and digits alone).
+fn peak_text(peak: u64, budget: u64, when: u64, note: &str) -> String {
+    let mut text = format!("peak_mb={}\nbudget_mb={}\nwhen={when}\n", peak >> 20, budget >> 20);
+    let plain = |s: &str| !s.is_empty() && s.len() <= 32 && s.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b));
+    for (name, value) in note.split(';').filter_map(|p| p.split_once('=')).filter(|(n, v)| plain(n) && plain(v)).take(8) {
+        text += &format!("{name}={value}\n");
+    }
+    text
+}
+
 #[cfg(test)]
 mod tests {
-    use super::packs_on;
+    use super::{packs_on, peak_text};
+
+    #[test]
+    fn the_most_used_is_said_with_the_choices_it_was_used_with() {
+        let mb = |n: u64| n << 20;
+        assert_eq!(
+            peak_text(mb(11_264), mb(23_552), 1_798_718_880, "upscaler=native;resolution=screen;texture_detail=full"),
+            "peak_mb=11264\nbudget_mb=23552\nwhen=1798718880\nupscaler=native\nresolution=screen\ntexture_detail=full\n"
+        );
+        // Without a note, or with one that is not plain, only the figures.
+        assert_eq!(peak_text(mb(1), mb(2), 3, ""), "peak_mb=1\nbudget_mb=2\nwhen=3\n");
+        assert_eq!(peak_text(mb(1), mb(2), 3, "a=b c;=x;path=C:/x;when"), "peak_mb=1\nbudget_mb=2\nwhen=3\n");
+    }
 
     #[test]
     fn copies_are_packed_only_on_an_amd_card_short_of_memory() {
