@@ -1,27 +1,91 @@
 # Citrone
 
-A translation layer for Windows on AMD hardware. It runs x86-64 PE executables built for another platform natively
-on Windows: their system services are implemented at a high level (HLE), their GPU command streams are translated to
-host Direct3D 12, and their precompiled RDNA shaders are recompiled to DXIL. Tuned for an AMD Radeon card with an AMD
-Ryzen CPU, on Windows 11. You need your own copy of the title it runs: none of its files are in this repository.
+**Console code, running natively on your PC.**
 
-**This repository holds source code only.** There is no `.exe`, no `.dll` and no zip to download: Citrone is built on
-your PC, from the files you can read here.
+Citrone is a translation layer for Windows, tuned for AMD Radeon and Ryzen. The game's own x86-64 code runs directly on
+your processor. Around it, Citrone provides the system services it expects, turns its graphics commands into Direct3D 12
+and recompiles its shaders for your card. Nothing is interpreted, and there is no virtual console in between.
 
-[Install](#install) · [What the installer does](#what-the-installer-does) · [Safety](#safety) ·
-[First start](#first-start) · [Updates and removal](#updates-and-removal) · [Origins](#origins)
+| 53 fps | 0 | 1 script | 0 programs to download |
+|:---:|:---:|:---:|:---:|
+| average over 21 minutes of play, 1440p, no generated frames | errors in the log of that match | you can read all of it, then it builds everything on your PC | only source code is here |
 
-## At a glance
+You need your own copy of the title: none of its files are in this repository.
 
-| | |
-|---|---|
-| Upscaling and frame generation | FSR 3.1 / 4, FSR Frame Generation; DLSS on NVIDIA cards |
-| Measured in play | 53 fps on average, over 21 minutes, without frame generation: 1440p, FSR, RX 7900 XTX, Ryzen 9 5900X, with options of the launcher's Lab on (2026-12-30). The slowest five seconds ran at 32 fps, and there was one pause of 1.5 s whose cause is not known yet |
-| Launcher | finds the game's folder, checks the PC, gets what is missing with one click, manages saves and their backups |
-| In game | **F10** settings, **F9** performance panel |
-| Languages | eleven, English and Italian looked after |
+[Install](#install) · [Performance](#performance) · [What we built](#what-we-built) · [First start](#first-start) ·
+[Questions](#questions) · [Safety](#safety) · [Origins](#origins)
 
-Two matches never run the same: expect several frames a second of difference, more in the dense parts of the city.
+## Why Citrone
+
+- **One window for everything.** The launcher finds the game's folder, checks the PC, gets what is missing with one click
+  and says in plain words what each setting does.
+- **Shaders before play, not during it.** Every one is made ahead at the first start, while a panel counts them and says
+  how long is left. In the long match below, 3 frames out of 68,000 took more than 50 ms.
+- **Your saves are safe.** A page of its own with a history, backups and undo.
+- **Settings without leaving the game.** **F10** opens them over the picture, **F9** shows where each millisecond and each
+  gigabyte goes.
+- **Nothing hidden.** No `.exe`, no `.dll`, no zip. The installer is a text file, printed in full on this page.
+
+## Performance
+
+Three matches on the same PC, read from the engine's own logs. **Generated frames are not counted.**
+
+| | Long match | Short match | Citrone 1.0.0, built from this page |
+|---|---:|---:|---:|
+| Time in play | 21 min 28 s | 1 min 21 s | 50 s |
+| **Average** | **53 fps** | **65 fps** | **58 fps** |
+| Median | 54 fps | 65 fps | 57 fps |
+| 1% low | 28 fps | 48 fps | 37 fps |
+| 0.1% low | 16 fps | 31 fps | 26 fps |
+| Slowest five seconds | 32 fps | 64 fps | 49 fps |
+| Longest frame | 1.5 s, once | 36 ms | 51 ms |
+| Start to the title's menu | 15 s | 25 s | 22 s |
+| Errors in the log | 0 | 0 | 0 |
+
+**The PC.** Radeon RX 7900 XTX (24 GB), Ryzen 9 5900X, 32 GB of RAM, Windows 11, 2560x1440, HDR, FSR 4 at native
+resolution, ray-traced shadows on low, 2026-12-30 and 31. Options of the launcher's Lab were on: a new install has them off.
+
+**How to read it.** The matches took different roads, so they are not a comparison between versions. Expect several frames
+a second of difference from one to the next, more in the dense parts of the city. The long match had one pause of 1.5 s
+whose cause is not known yet.
+
+**Where the memory goes**, from the F9 panel in the third match: 11.0 GB of video memory in use out of a budget of 23.2.
+Texture objects 3.3 GB, streamed textures 2.3, ray tracing 1.3, the title's memory copies 1.3, everything else 2.8.
+
+## What we built
+
+Citrone stands on an open-source project and on the work of its community ([Origins](#origins)). This part is ours.
+
+**The launcher**
+
+- Home with a list of what is missing and a button for each thing, checked before it is put in place.
+- Settings in plain words, each with its default and the hardware it is for.
+- Presets made from a scan of the card, the processor and the RAM, with one for PCs with 16 GB or less.
+- A Saves page that works like the game's own slots, with history, backups and undo.
+- A report after each match: frame rate, slowest moments, and what to change on this PC.
+- The Lab: each new idea is a switch of its own, off by default, and can be turned off alone.
+
+**The first start**
+
+- Shaders and pipelines made ahead, with a panel that shows the count, the pace and the time left.
+- Closing early loses nothing: the game says "Saving before closing" and goes on from there the next time.
+
+**Frame time.** Each of these is a switch in the Lab, measured by turning it on and off every two seconds inside the same match:
+
+| Change | Saved per frame |
+|---|---:|
+| Heaps held once, shorter command lists, streaming buffers used again | 0.30 ms (0.70 ms when driving) |
+| Shader tables written when they are bound | 0.18 ms (0.32 ms when driving) |
+| Preparation work done together | 0.38 ms on foot |
+
+**Picture and play**
+
+- Far building lights that stay on at night.
+- A horizon that no longer waves.
+- Shorter shader forms, and saves written with no hitch, both as switches in the Lab.
+- F10 with its own colours and a Quit button, a resource counter on **F3**, and Italian.
+
+1,942 automated tests passed on the engine's last build (2026-12-30).
 
 ## Install
 
@@ -240,9 +304,28 @@ The first time, every shader is prepared while the title waits at its menu; a pa
 long is left. On an RX 7900 XTX with a Ryzen 9 5900X that is about 24 minutes, and it happens again after a new graphics
 driver. Later starts load them from the disk.
 
-Where things are kept can be changed in `hle.toml` (`game_dir`, `cache_dir`, `data_dir`). All the engine's settings:
-[docs/environment-variables.md](docs/environment-variables.md). When something goes wrong:
-[docs/troubleshooting-and-crashes.md](docs/troubleshooting-and-crashes.md).
+**The guides**
+
+- [Controls](docs/controls-and-input.md): keys, DualSense, other pads.
+- [When something goes wrong](docs/troubleshooting-and-crashes.md): by what you see, with the exit codes.
+- [Every setting of the engine](docs/environment-variables.md). Folders can be moved in `hle.toml` (`game_dir`,
+  `cache_dir`, `data_dir`).
+
+## Questions
+
+**Is it an emulator?** No. The game's code runs on your processor as it is. Citrone answers the calls it makes to its
+system and translates its graphics.
+
+**Do I need an AMD card?** It is tuned and measured on one. NVIDIA cards are supported too, with DLSS and one click for the
+driver's shader memory, but they are tested less. Any card needs DirectX ray tracing, mesh shaders and shader model 6.6.
+
+**Why is there no program to download?** So that nobody has to trust one. You read the source, your PC builds it.
+
+**Why is the first start so long?** Every shader is made once, before play instead of during it.
+Later starts take well under a minute.
+
+**Something does not work.** [The guide](docs/troubleshooting-and-crashes.md) goes by what you see on the screen. If it is not
+there, **Make the log pack** in the launcher and open an [issue](https://github.com/citrone-mqg/citrone/issues).
 
 ## Updates and removal
 
@@ -264,22 +347,11 @@ name Citrone has nothing to do with emulators of similar names.
 
 ## Origins
 
-This is a modified version of an existing GPL-3.0 open-source project, and it includes changes written by other people
-of its community. Their authorship is not ours and we claim no credit for it. What this repository adds on top, written
-here:
+Citrone is a modified version of an existing GPL-3.0 open-source project, and it includes changes written by other people
+of its community. Their authorship is not ours and we claim no credit for it: the translation layer itself, the FSR, DLSS
+and frame generation integration, the PC controls, the frame-rate unlock and many fixes are theirs. [What we
+built](#what-we-built) lists what was written here, and [CHANGELOG.md](CHANGELOG.md) marks the community's work entry by
+entry. Code brought over from other projects keeps its licence notice in the file it is in.
 
-- **The launcher**: Home with every choice of a start, settings in plain words with their defaults, the search for the
-  game's folder, the one-click getters, each checked before it is put in place, the Saves page with backups, and the
-  warnings before a start.
-- **Install and updates** from source, with everything in plain sight.
-- **Presets**: one made from a scan of the card, the RAM and the processor, and settings for PCs with 16 GB of RAM or
-  less.
-- **Shaders made ahead**: the panel at the top, and the switches that turn each pipeline fix off alone.
-- **In game**: the F10 menu's Quit game and colours, the resource counter (F3), Italian, and the title's own language for
-  its text and subtitles.
-
-Everything else, including the FSR and frame generation integration, the PC controls and the frame-rate unlock, comes
-from the work of other people in the community, under GPL-3.0. Code brought over from other projects keeps its licence
-notice in the file it is in. License: [GPL-3.0-or-later](LICENSE).
-
-This project's own changes were made with [Claude Code](https://claude.com/claude-code). Maintained by **citrone-mqg**.
+License: [GPL-3.0-or-later](LICENSE). This project's own changes were made with [Claude
+Code](https://claude.com/claude-code). Maintained by **citrone-mqg**.
