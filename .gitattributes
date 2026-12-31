@@ -1,0 +1,6 @@
+# The translated shader cache hashes these sources verbatim.
+# Keep cache keys stable across Git checkout settings.
+crates/hle-shader/src/**/*.rs text eol=lf
+crates/hle-gpu/src/shader_cache.rs text eol=lf
+# The installer, served as it is kept: Windows' line ends.
+Install-Citrone.cmd -text
