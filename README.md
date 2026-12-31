@@ -201,6 +201,8 @@ exit /b 1
 Get-FileHash "$env:TEMP\Install-Citrone.cmd"
 ```
 
+VirusTotal's report on this very file, 2026-12-31: [0 detections out of 61 engines](https://www.virustotal.com/gui/file/9310561117431fe87c8689dcdc6b6aeca59287df618486d4ea96bf04662e137d).
+
 **Check the source.** Everything that is built is in this repository. The commit your copy was built
 from is in the launcher's **Updates** page and on the first lines of the log.
 

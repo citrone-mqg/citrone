@@ -20,4 +20,5 @@ it, says what each step does and gives its SHA-256.
   judge new files by their traits and may flag them (labels ending in `!ml`, or "malicious confidence"): that is a guess,
   not a known threat. Do not turn your antivirus off for it: open an issue with the name of the file and of the detection.
 - Windows may warn about `Install-Citrone.cmd` when it was downloaded with a browser, because it has no known publisher.
-  Read it before you open it, and compare its SHA-256.
+  Read it before you open it, and compare its SHA-256. VirusTotal's report on it, 2026-12-31:
+  [0 detections out of 61 engines](https://www.virustotal.com/gui/file/9310561117431fe87c8689dcdc6b6aeca59287df618486d4ea96bf04662e137d).
