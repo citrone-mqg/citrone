@@ -19,7 +19,7 @@
 use std::fs::File;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::thread;
 use std::time::Instant;
 
@@ -32,8 +32,8 @@ const CHUNK: usize = 8 << 20;
 /// RAM left to everything else: at least this, and at least an eighth of the PC's.
 const KEEP_FREE: u64 = 4 << 30;
 
-/// Set by Start: the reading ends at its next chunk.
-static STOP: AtomicBool = AtomicBool::new(false);
+/// The reading that goes on: one with another number ends at its next chunk (Start, or a reading in its place).
+static TURN: AtomicU32 = AtomicU32::new(0);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Mode {
@@ -165,18 +165,19 @@ fn quiet_thread() {
 
 /// Start (or preload) pressed: the reading ends.
 pub(crate) fn stop() {
-    STOP.store(true, Ordering::Release);
+    TURN.fetch_add(1, Ordering::AcqRel);
 }
 
-/// Reads the engine's files of the driver's cache on a thread of its own. `choice` and `more` are the
-/// start's `DriverCache` and Extra settings; `hle_runs` whether hle.exe runs now; `local` is
-/// `%LOCALAPPDATA%`, `logs` the logs folder; `stamp` the local time for the line.
+/// Reads the engine's files of the driver's cache on a thread of its own, in place of a reading under way.
+/// `choice` and `more` are the start's `DriverCache` and Extra settings; `hle_runs` whether hle.exe runs now;
+/// `local` is `%LOCALAPPDATA%`, `logs` the logs folder; `stamp` the local time for the line.
 pub(crate) fn start(choice: String, more: String, hle_runs: bool, local: PathBuf, logs: PathBuf, stamp: String) {
     let env = std::env::var("HLE_DRIVER_CACHE_WARM").ok();
     let mode = mode(&choice, &more, env.as_deref());
     let report = reports_on(&more);
+    let turn = TURN.fetch_add(1, Ordering::AcqRel) + 1;
     thread::spawn(move || {
-        let said = warm(mode, hle_runs, &local.join("AMD").join("DxcCache"));
+        let said = warm(mode, hle_runs, &local.join("AMD").join("DxcCache"), turn);
         if report {
             let _ = std::fs::create_dir_all(&logs);
             if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(logs.join("driver-cache-warm.txt")) {
@@ -187,7 +188,7 @@ pub(crate) fn start(choice: String, more: String, hle_runs: bool, local: PathBuf
 }
 
 /// The reading itself; what happened, for the line.
-fn warm(mode: Mode, hle_runs: bool, dir: &Path) -> String {
+fn warm(mode: Mode, hle_runs: bool, dir: &Path, turn: u32) -> String {
     if mode == Mode::Cold {
         return "off (all in game)".into();
     }
@@ -217,7 +218,7 @@ fn warm(mode: Mode, hle_runs: bool, dir: &Path) -> String {
         let Ok(mut f) = File::open(path) else { continue };
         let mut left = *take;
         while left > 0 {
-            if STOP.load(Ordering::Acquire) {
+            if TURN.load(Ordering::Acquire) != turn {
                 stopped = true;
                 break 'files;
             }
@@ -294,10 +295,11 @@ mod tests {
         let (pieces, all) = plan(&dir, &prefixes("other.exe"), u64::MAX);
         assert!(pieces.is_empty() && all == 0);
         // Reading: all of a plan, then nothing once stopped.
-        assert!(warm(Mode::Warm, false, &dir).contains("files of hle.exe"));
-        assert_eq!(warm(Mode::Cold, false, &dir), "off (all in game)");
-        assert_eq!(warm(Mode::Part, true, &dir), "skipped: hle.exe runs");
-        assert!(warm(Mode::Part, false, &dir.join("none")).starts_with("skipped: no "));
+        let turn = TURN.load(Ordering::Acquire);
+        assert!(warm(Mode::Warm, false, &dir, turn).contains("files of hle.exe"));
+        assert_eq!(warm(Mode::Cold, false, &dir, turn), "off (all in game)");
+        assert_eq!(warm(Mode::Part, true, &dir, turn), "skipped: hle.exe runs");
+        assert!(warm(Mode::Part, false, &dir.join("none"), turn).starts_with("skipped: no "));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

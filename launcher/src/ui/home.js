@@ -94,7 +94,12 @@ function heroBands() { return h('div', { class: 'stage', 'data-cut': 'ok' }, big
 // What is going on now, in one word for the program and a few for the player.
 let cardMemory = null;    // the most the last matches used: { peakMb, budgetMb, when, settings } (init, `cardMemory`)
 let stopAsked = false;    // Stop was pressed here: the end that follows is not a crash
-let crashSeen = null;     // the log of the crash put away
+let crashSeen = store.getItem('hle-crash-seen'); // the log of the crash put away, for the next openings too
+function crashAway() {
+  crashSeen = last.log;
+  store.setItem('hle-crash-seen', last.log);
+  render();
+}
 let runSince = 0;         // when `started` came, for the second click of a double one
 
 // How far the start under way is: { percent (null: not known), step, of, text, left }; null once in the game.
@@ -122,7 +127,7 @@ function crashWhy() {
   const gone = last.code === -2005270523 || last.code === 2289696773;
   if (last.code === 78) return { title: tr('This card has no ray tracing'), text: tr('The game needs DirectX ray tracing. It can start with ray tracing off: not tested.'), fix: [] };
   if (gone && nvHeapLow()) return { title: tr('The graphics driver stopped the game'), text: tr("On NVIDIA the first thing to try is the shader memory, still the driver's 512 MB: This PC sets it."), fix: [] };
-  if (last.stoppedIn) return { title: tr('The game did not open'), text: L(`It stopped at "${LAUNCH_WORDS[last.stoppedIn] || last.stoppedIn}". Details has its last lines.`, `Si è fermato a "${tr(LAUNCH_WORDS[last.stoppedIn] || last.stoppedIn)}". Dettagli ha le ultime righe.`), fix: [] };
+  if (last.stoppedIn && !stopAsked) return { title: tr('The game did not open'), text: L(`It stopped at "${LAUNCH_WORDS[last.stoppedIn] || last.stoppedIn}". Details has its last lines.`, `Si è fermato a "${tr(LAUNCH_WORDS[last.stoppedIn] || last.stoppedIn)}". Dettagli ha le ultime righe.`), fix: [] };
   if (last.code && !stopAsked) return last.code === 1 ? { title: tr('The game was not started'), text: tr('Details says why.'), fix: [] }
     : { title: tr('The game closed by itself'), text: L(`After ${seconds(last.seconds)}, with code ${last.code}. Details has its last lines.`, `Dopo ${seconds(last.seconds)}, con codice ${last.code}. Dettagli ha le ultime righe.`), fix: [] };
   return null;
@@ -151,7 +156,7 @@ function homeNow() {
   if (facts.blocked) return at('blocked', 'bad', tr('Not ready'));
   if (crashWhy()) return at('crash', 'bad', tr('Closed badly'));
   const n = statusTodo(statusRows());
-  if (n) return at('todo', 'warn', n === 1 ? tr('One thing to look at') : L(`${n} things to look at`, `${n} cose da guardare`));
+  if (n) return at('todo', 'warn', n === 1 ? tr('One thing to look at') : L(`${n} things to look at`, `${n} da guardare`));
   if (updateAvailable()) return at('update', 'news', tr('Update ready'));
   return at('ready', 'ok', tr('Ready to play'));
 }
@@ -303,7 +308,7 @@ function renderHome() {
     lead = h('p', { class: 'lead selectable', id: 'last-failed' }, h('b', null, w.title), h('br'), w.text);
     for (const f of (w.fix || []).slice(0, 2)) acts.push(big(f.label, () => careDo(f.do)));
     if (last.code === 78 && S.NoRayTracing !== 'auto') acts.push(big('Turn ray tracing off', () => setChoice('NoRayTracing', 'auto'), { id: 'fix-nort' }));
-    acts.push(big('Details', () => openSheet('match'), { id: 'last-output' }), big('Hide', () => { crashSeen = last.log; render(); }, { id: 'crash-hide', class: 'side quiet' }));
+    acts.push(big('Details', () => openSheet('match'), { id: 'last-output' }), big('Hide', crashAway, { id: 'crash-hide', class: 'side quiet' }));
   } else if (now.id === 'update') {
     const u = upd;
     lead = h('p', { class: 'lead' }, u.state === 'rebuild' ? 'The files are newer than this launcher: build it again to use them.' : [h('b', null, u.latestShort || tr('A new version')), ' ', L(u.count === 1 ? 'is out, with 1 change.' : `is out, with ${u.count} changes.`, u.count === 1 ? 'è uscita, con 1 novità.' : `è uscita, con ${u.count} novità.`), ' ', tr('Your saves and settings stay.')]);
@@ -348,7 +353,7 @@ function newsPill() {
   const v = newsHead();
   if (!v || newsSeen === v.head) return null;
   const name = splitHead(v.head)[1];
-  return h('span', { class: 'pill news', id: 'news-home' }, h('button', { id: 'news-all', title: (v.items || []).slice(0, 3).join('\n'), onclick: () => go('updates') }, L(`New in ${name}`, `Novità di ${name}`)),
+  return h('span', { class: 'pill news', id: 'news-home' }, h('button', { id: 'news-all', title: (v.items || []).slice(0, 3).map(notePlain).join('\n'), onclick: () => go('updates') }, L(`New in ${name}`, `Novità di ${name}`)),
     h('button', { class: 'x', id: 'news-hide', 'aria-label': 'Hide', onclick: () => { newsSeenNow(); render(); } }, '\u2715'));
 }
 
@@ -368,7 +373,7 @@ function homeTiles() {
   const pc = tile({ id: 'tile-pc', k: 'This PC', v: card || (facts && facts.pc && (facts.pc.cards || [])[0]) || '\u2013',
     s: [by('cpu'), by('ram') ? by('ram') + ' RAM' : ''].filter(Boolean).join(', '), title: pcTiers() || null,
     // While the game runs half of the checks rest: nothing is said of them.
-    foot: run ? null : !facts ? mark('wait', tr('Checking')) : todo ? mark('warn', todo === 1 ? tr('One thing to look at') : L(`${todo} things to look at`, `${todo} cose da guardare`)) : mark('ok', L(`${fine} checks, all fine`, `${fine} controlli, tutto bene`)),
+    foot: run ? null : !facts ? mark('wait', tr('Checking')) : todo ? mark('warn', todo === 1 ? tr('One thing to look at') : L(`${todo} things to look at`, `${todo} da guardare`)) : mark('ok', L(`${fine} checks, all fine`, `${fine} controlli, tutto bene`)),
     click: () => openSheet('checks') });
 
   const r = last && last.report, num1 = t => { const m = String(t == null ? '' : t).match(/^([\d.]+)/); return m ? parseFloat(m[1]) : null; };
@@ -410,7 +415,7 @@ function guideTiles() {
     { k: 'Its files', ok: !!facts && !files.length, v: !facts ? tr('Next') : files.length ? L(`${files.length} missing`, files.length === 1 ? 'Ne manca 1' : `Ne mancano ${files.length}`) : tr('All here'),
       s: files.length ? files.map(f => tr(f.name)).join(', ') : tr('Nothing to download.'), click: () => openSheet('checks') },
     { k: 'Your saves', ok: !!saves && !other, v: own ? L(`${own} found`, `${own} trovati`) : other ? tr('In another folder') : saves ? tr('A new game') : tr('Next'), s: !saves ? tr('Looked for in a moment.') : other ? tr('Bring them here to carry on.') : own ? tr('The game carries on from there.') : tr('Nothing to bring along.'), click: () => go('saves') },
-    { k: 'Shaders', ok: !!(plan && plan.level === 'ok'), v: plan && plan.level === 'ok' ? tr('Ready') : tr('At the first start'), s: plan && plan.level === 'ok' ? tr('No waiting at the menu.') : tr('Made once, at the menu. A few minutes.'), click: () => openSheet('checks') },
+    { k: 'Shaders', ok: !!(plan && plan.level === 'ok'), v: plan && plan.level === 'ok' ? tr('Ready') : tr('At the first start'), s: plan && plan.level === 'ok' ? tr('No waiting at the menu.') : tr('Made once, at the menu. About half an hour.'), click: () => openSheet('checks') },
   ];
   const at = steps.findIndex(x => !x.ok);
   return steps.map((x, i) => tile({ id: 'step-' + (i + 1), class: 'step' + (x.ok ? ' done' : i === at ? ' now' : ' later'), k: `${i + 1}. ` + tr(x.k), v: x.v, s: x.s,
@@ -593,12 +598,11 @@ function homeMessage(m) {
 // What moves: a choice slides from the old to the new, a page comes in from the side it is on, the ring
 // follows the keyboard. Nothing while the game runs, for a photograph, with Windows' animations off.
 const calm = matchMedia('(prefers-reduced-motion: reduce)');
-let effects = 'auto', lite = false;
-try { effects = localStorage.getItem('hle-effects') || 'auto'; lite = localStorage.getItem('hle-lite') === '1'; } catch (e) { /* automatic */ }
+let effects = store.getItem('hle-effects') || 'auto', lite = false; // lite: this opening's own measure
 function setEffects(v) {
   effects = v;
   if (v === 'auto') lite = false;
-  try { localStorage.setItem('hle-effects', v); localStorage.setItem('hle-lite', '0'); } catch (e) { /* this window only */ }
+  store.setItem('hle-effects', v);
   render();
   if (v === 'auto') watchPace();
 }
@@ -615,7 +619,7 @@ function watchPace() {
     was = t;
     if (took.length < 40) { requestAnimationFrame(step); return; }
     took.sort((a, b) => a - b);
-    if (took[20] > 38 && effects === 'auto' && !lite) { lite = true; try { localStorage.setItem('hle-lite', '1'); } catch (e) { /* this window only */ } render(); }
+    if (took[20] > 38 && effects === 'auto' && !lite) { lite = true; render(); }
   };
   requestAnimationFrame(step);
 }

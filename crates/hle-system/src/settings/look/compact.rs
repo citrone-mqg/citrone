@@ -186,7 +186,7 @@ fn pad_kind() -> Pad {
 
 /// Whether a change of a start option shows at once, not from the next start on.
 fn live(key: &str) -> bool {
-    matches!(key, "display_mode" | "ds_trigger_strength" | "ds_lightbar" | "haptics_gain")
+    matches!(key, "display_mode" | "ds_trigger_strength" | "ds_lightbar" | "haptics_gain" | "sensitivity" | "invert_y" | "wheel_invert" | "vehicle_auto_center")
         || key.starts_with("panel_")
         || key.starts_with("stick_")
         || key == styles::KEY
@@ -304,7 +304,7 @@ pub(in crate::settings) fn notice(s: &mut State, asked: &[Item]) {
 fn label(opts: &[super::super::Opt], item: Item) -> Option<&str> {
     match item {
         Item::Opt(o) => Some(menu::setting_label(opts[o].def)),
-        Item::Start(i) => hle_core::i18n::lookup(&format!("look.start.{}.label", extra::STARTS[i].key)),
+        Item::Start(i) => Some(extra::words(&extra::STARTS[i], "label")),
         _ => None,
     }
 }

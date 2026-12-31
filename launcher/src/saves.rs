@@ -10,8 +10,9 @@
 //! byte 16) and the name the load menu shows (UTF-16 from byte 36). The completion and the time played
 //! are in the game's data only, which the game keeps closed: not shown.
 //!
-//! `<data>` is what the start uses: `HLE_DATA_DIR` in the Extra settings, else in the environment,
-//! else `data_dir` of the settings file (hle.toml), else `%LOCALAPPDATA%\hle\data`.
+//! `<data>` is what the start uses: the folder picked on the Saves tab or `HLE_DATA_DIR` in the Extra settings, else
+//! `data_dir` of the settings file (hle.toml), else `%LOCALAPPDATA%\hle\data`. Not `HLE_DATA_DIR` in Windows' own
+//! environment: `play.ps1` starts the engine without it.
 //!
 //! A backup, or the saves a zip brought (`%LOCALAPPDATA%\hle\save-imports\<when>`, a data folder too),
 //! may have a name the player gave it: `name.txt` in its folder, which keeps its own name.
@@ -170,11 +171,8 @@ pub(crate) fn data_dir(more: &str, config: Option<&Path>, local: &Path) -> (Path
     if let Some(d) = from_more {
         return (PathBuf::from(d), "Extra settings (HLE_DATA_DIR)");
     }
-    if let Some(d) = std::env::var_os("HLE_DATA_DIR").filter(|d| !d.is_empty()) {
-        return (PathBuf::from(d), "the environment (HLE_DATA_DIR)");
-    }
     if let Some(cfg) = config
-        && let Some(d) = toml_value(&fs::read_to_string(cfg).unwrap_or_default(), "data_dir")
+        && let Some(d) = toml_text(&fs::read_to_string(cfg).unwrap_or_default(), "data_dir")
     {
         let d = PathBuf::from(d);
         let d = if d.is_absolute() { d } else { cfg.parent().map(|p| p.join(&d)).unwrap_or(d) };
@@ -183,13 +181,16 @@ pub(crate) fn data_dir(more: &str, config: Option<&Path>, local: &Path) -> (Path
     (local.join("hle").join("data"), "the default")
 }
 
-/// A `key = "value"` line of a TOML file (the flat `[paths]` of hle.toml).
-fn toml_value(text: &str, key: &str) -> Option<String> {
+/// A `key = "value"` or `key = 'value'` of hle.toml, as `play.ps1` takes it for the start: all that is between the quotes
+/// (a `#` too), `\\` between double ones being one backslash. `None` when it is not there, or empty.
+pub(crate) fn toml_text(text: &str, key: &str) -> Option<String> {
     text.lines()
-        .map(|l| l.split('#').next().unwrap_or("").trim())
-        .filter_map(|l| l.split_once('='))
-        .find(|(k, _)| k.trim() == key)
-        .map(|(_, v)| v.trim().trim_matches(['"', '\'']).to_string())
+        .find_map(|l| {
+            let v = l.trim_start().strip_prefix(key)?.trim_start().strip_prefix('=')?.trim_start();
+            let quote = v.chars().next().filter(|c| matches!(c, '"' | '\''))?;
+            let (inside, _) = v[1..].split_once(quote)?;
+            Some(if quote == '"' { inside.replace("\\\\", "\\") } else { inside.to_owned() })
+        })
         .filter(|v| !v.is_empty())
 }
 
@@ -357,8 +358,19 @@ pub(crate) fn set_name(folder: &Path, name: &str, backups: &Path) -> Result<(), 
     done.map_err(|e| format!("{}: {e}", file.display()))
 }
 
+/// One backup at a time, and none while what one cut off half way left is taken away ([`tidy`]): they share the folder
+/// they are made in.
+static MAKING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Where a backup is made before it has its name: beside the backups, on the disk they are on (their folder may be a
+/// link to another one, and nothing is renamed from a disk to another).
+fn making_dir(backups: &Path) -> PathBuf {
+    fs::canonicalize(backups).unwrap_or_else(|_| backups.to_path_buf()).with_file_name("save-backup-making")
+}
+
 /// A backup of the saves of `title` in `data`: `saves` (and the title's `storage`, where it keeps its
-/// own files) copied to `<backups>\<stamp>\<title>`. The folder made.
+/// own files) copied to `<backups>\<stamp>\<title>`. The folder made. It gets its name only once it is whole: one that
+/// was cut off (a full disk, a file held, the PC turned off) is never taken for a backup.
 pub(crate) fn back_up(data: &Path, title: &str, backups: &Path, stamp: &str) -> Result<PathBuf, String> {
     let from = data.join(title);
     if !from.join("saves").is_dir() {
@@ -369,12 +381,33 @@ pub(crate) fn back_up(data: &Path, title: &str, backups: &Path, stamp: &str) -> 
     if to.exists() {
         return Err(format!("{} is there already.", to.display()));
     }
-    for part in ["saves", "storage"] {
-        if from.join(part).is_dir() {
-            copy_tree(&from.join(part), &to.join(part)).map_err(|e| format!("{}: {e}", from.join(part).display()))?;
+    let _one = MAKING.lock().unwrap_or_else(|e| e.into_inner());
+    let making = making_dir(backups);
+    let _ = fs::remove_dir_all(&making);
+    let copy = || -> Result<(), String> {
+        for part in ["saves", "storage"] {
+            if from.join(part).is_dir() {
+                copy_tree(&from.join(part), &making.join(title).join(part)).map_err(|e| format!("{}: {e}", from.join(part).display()))?;
+            }
         }
+        // (A backup of another title's made in the same second: this one beside it.)
+        fs::create_dir_all(if dest.is_dir() { &dest } else { backups })
+            .and_then(|()| if dest.is_dir() { fs::rename(making.join(title), &to) } else { fs::rename(&making, &dest) })
+            .map_err(|e| format!("{}: {e}", dest.display()))
+    };
+    let done = copy();
+    let _ = fs::remove_dir_all(&making);
+    done.map(|()| dest)
+}
+
+/// At the opening: what a backup cut off half way left is taken away (it never had a backup's name).
+#[cfg(windows)]
+pub(crate) fn tidy(backups: &Path) {
+    let _one = MAKING.lock().unwrap_or_else(|e| e.into_inner());
+    // (Beside a link too: there it was made before 1.0.2.)
+    for dir in [making_dir(backups), backups.with_file_name("save-backup-making")] {
+        let _ = fs::remove_dir_all(dir);
     }
-    Ok(dest)
 }
 
 /// The name of a backup Back up now made: the time it was made, `YYYYMMDD-HHMMSS` (the backups made
@@ -482,27 +515,38 @@ pub(crate) fn copy_in(from: &Path, data: &Path, title: &str, backups: &Path, sta
     }
     let mine = data.join(title);
     let kept = if mine.join("saves").is_dir() { Some(back_up(data, title, backups, stamp)?) } else { None };
-    for part in ["saves", "storage"] {
-        let src = from.join(title).join(part);
-        if !src.is_dir() {
-            continue;
-        }
-        let dst = mine.join(part);
-        let old = mine.join(format!("{part}.old-{stamp}"));
-        if dst.exists() {
-            fs::rename(&dst, &old).map_err(|e| format!("{} could not be set aside ({e}): is the game running?", dst.display()))?;
-        }
-        if let Err(e) = copy_tree(&src, &dst) {
-            let _ = fs::remove_dir_all(&dst);
-            if old.exists() {
-                let _ = fs::rename(&old, &dst);
+    // Each part taken in so far, and what was there, set aside: both go back when the other part does not come in.
+    let mut parts: Vec<(PathBuf, PathBuf)> = Vec::new();
+    let mut take = || -> Result<(), String> {
+        for part in ["saves", "storage"] {
+            let src = from.join(title).join(part);
+            if !src.is_dir() {
+                continue;
             }
-            return Err(format!("{}: {e}; nothing changed.", src.display()));
+            let (dst, old) = (mine.join(part), mine.join(format!("{part}.old-{stamp}")));
+            if dst.exists() {
+                fs::rename(&dst, &old).map_err(|e| format!("{} could not be set aside ({e}): is the game running?", dst.display()))?;
+            }
+            parts.push((dst.clone(), old));
+            copy_tree(&src, &dst).map_err(|e| format!("{}: {e}", src.display()))?;
         }
-        // Kept in the backup: the set-aside copy goes.
-        if old.exists() && kept.is_some() {
-            let _ = fs::remove_dir_all(&old);
+        Ok(())
+    };
+    if let Err(why) = take() {
+        let mut back = true;
+        for (dst, old) in parts.iter().rev() {
+            let _ = fs::remove_dir_all(dst);
+            back &= !dst.exists() && (!old.exists() || fs::rename(old, dst).is_ok());
         }
+        return Err(match &kept {
+            _ if back => format!("{why}; nothing changed."),
+            Some(kept) => format!("{why}; your saves as they were are in {}.", kept.display()),
+            None => format!("{why}."),
+        });
+    }
+    // Kept in the backup: the set-aside copies go.
+    for (_, old) in parts.iter().filter(|(_, old)| old.exists() && kept.is_some()) {
+        let _ = fs::remove_dir_all(old);
     }
     Ok(kept)
 }
@@ -611,11 +655,12 @@ pub(crate) fn message(name: &str, data: &[&str]) -> bool {
         "savesZip" => {
             if !shot {
                 crate::window::later_run(|hwnd| {
-                    if let Some(zip) = crate::care::ask_file(hwnd, "Pick a zip with saves", "Zip files (*.zip)", "*.zip") {
+                    let (title, kind) = if crate::window::it() { ("Scegli uno zip con dei salvataggi", "File zip (*.zip)") } else { ("Pick a zip with saves", "Zip files (*.zip)") };
+                    if let Some(zip) = crate::care::ask_file(hwnd, title, kind, "*.zip") {
                         std::thread::spawn(move || {
                             let (text, level) = match from_zip(&zip) {
                                 Ok(text) => (text, "ok"),
-                                Err(e) => (format!("Nothing was brought in. {e}"), "bad"),
+                                Err(e) => (format!("Nothing was brought in. {}", zip_words(&e)), "bad"),
                             };
                             saves_again(&text, level);
                         });
@@ -626,6 +671,18 @@ pub(crate) fn message(name: &str, data: &[&str]) -> bool {
         _ => return false,
     }
     true
+}
+
+/// What the reader of zips says (`library.rs`), in this tab's words: here a zip is picked, never a folder, and nothing is
+/// a mod.
+#[cfg(any(windows, test))]
+fn zip_words(why: &str) -> &str {
+    match why {
+        "The zip has a password: unpack it yourself, then pick its folder." => "The zip has a password: make one without it, then pick that.",
+        "The zip is packed in a way that is not read here: unpack it yourself, then pick its folder." => "The zip is packed in a way that is not read here: make a plain one, then pick that.",
+        "Stopped: nothing was added." => "It was stopped.",
+        why => why,
+    }
 }
 
 /// The saves of a zip put beside the others, in a folder of their own: what to say of it.
@@ -942,10 +999,12 @@ mod tests {
         let local = Path::new("C:\\L");
         let (d, from) = data_dir("A=1;HLE_DATA_DIR=D:\\saves here ;B=2", None, local);
         assert_eq!((d, from), (PathBuf::from("D:\\saves here"), "Extra settings (HLE_DATA_DIR)"));
-        if std::env::var_os("HLE_DATA_DIR").is_none() {
-            assert_eq!(data_dir("", None, local).0, local.join("hle").join("data"));
-        }
-        assert_eq!(toml_value("[paths]\ndata_dir = \"D:\\\\x\" # mine\n", "data_dir").as_deref(), Some("D:\\\\x"));
+        assert_eq!(data_dir("", None, local).0, local.join("hle").join("data"));
+        let of = |line: &str| toml_text(&format!("[paths]\n{line}\n"), "data_dir");
+        assert_eq!(of(r#"data_dir = "D:\\Games\\x" # mine"#).as_deref(), Some(r"D:\Games\x"));
+        assert_eq!(of(r#"  data_dir="D:\Games\x""#).as_deref(), Some(r"D:\Games\x"), "one backslash, as play.ps1 takes it too");
+        assert_eq!(of("data_dir = 'D:\\Games #1\\it''s'").as_deref(), Some(r"D:\Games #1\it"));
+        assert_eq!([of("# data_dir = 'x'"), of("data_dirs = 'x'"), of("data_dir = ''"), of("data_dir = x")], [None, None, None, None]);
     }
 
     #[test]
@@ -985,7 +1044,70 @@ mod tests {
         assert_eq!(read_place(&kept, "7952987A").saves[0].name, "(Autosave) Mine");
         assert_eq!(read_place(&mine, "7952987A").saves[0].name, "Gone Fishing");
         assert!(copy_in(&mine, &mine, "7952987A", &backups, "x").is_err());
+        assert!(!root.join("save-backup-making").exists());
         assert!(json(&read_place(&mine, "7952987A"), "the default", &found, &backups, None).starts_with(r#"{"kind":"saves""#));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// The backups' folder is a link to one on another disk: a backup is made there, where it can be renamed.
+    #[cfg(windows)]
+    #[test]
+    fn a_backup_is_made_on_the_disk_the_backups_are_on() {
+        let root = std::env::temp_dir().join(format!("hle-saves-link-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let (mine, there, link) = (root.join("mine"), root.join("other disk").join("kept"), root.join("save-backups"));
+        save(&mine, "SARC0000", 1, Some("Mine"), 100);
+        fs::create_dir_all(&there).unwrap();
+        let made = std::process::Command::new("cmd").args(["/d", "/c", "mklink", "/J"]).arg(&link).arg(&there).output().unwrap();
+        assert!(made.status.success(), "{}", String::from_utf8_lossy(&made.stderr));
+        assert_eq!(making_dir(&link), fs::canonicalize(&root).unwrap().join("other disk").join("save-backup-making"));
+        let to = back_up(&mine, "7952987A", &link, "20261231-130000").unwrap();
+        assert_eq!(read_place(&to, "7952987A").saves[0].name, "Mine");
+        assert!(there.join("20261231-130000").join("7952987A").join("saves").is_dir());
+        // Cut off half way: gone at the next opening, wherever it was being made.
+        fs::create_dir_all(making_dir(&link).join("7952987A")).unwrap();
+        tidy(&link);
+        assert!(!making_dir(&link).exists());
+        assert_eq!(fs::read_dir(&there).unwrap().count(), 1);
+        fs::remove_dir(&link).unwrap();
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// A file held by another program, in the second of the two parts: the first goes back too, and no half backup stays.
+    #[cfg(windows)]
+    #[test]
+    fn a_copy_that_does_not_come_in_changes_nothing() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let root = std::env::temp_dir().join(format!("hle-saves-half-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let (mine, other, backups) = (root.join("mine"), root.join("other"), root.join("save-backups"));
+        save(&mine, "SARC0000", 1, Some("Mine"), 100);
+        save(&other, "SARC0000", 1, Some("Other"), 200);
+        for (of, text) in [(&mine, "mine"), (&other, "other")] {
+            fs::create_dir_all(of.join("7952987A").join("storage")).unwrap();
+            fs::write(of.join("7952987A").join("storage").join("file"), text).unwrap();
+        }
+        let hold = |of: &Path| {
+            let file = of.join("7952987A").join("storage").join("file");
+            fs::OpenOptions::new().read(true).share_mode(0).open(file).unwrap()
+        };
+        let held = hold(&other);
+        let why = copy_in(&other, &mine, "7952987A", &backups, "20261231-100000").unwrap_err();
+        assert!(why.ends_with("nothing changed."), "{why}");
+        assert_eq!(read_place(&mine, "7952987A").saves[0].name, "Mine");
+        assert_eq!(fs::read_to_string(mine.join("7952987A").join("storage").join("file")).unwrap(), "mine");
+        assert_eq!(fs::read_dir(mine.join("7952987A")).unwrap().count(), 2);
+        drop(held);
+        // The backup before it is whole, and one that cannot be made leaves nothing.
+        assert!(backups.join("20261231-100000").join("7952987A").join("storage").join("file").is_file());
+        let held = hold(&mine);
+        assert!(back_up(&mine, "7952987A", &backups, "20261231-110000").is_err());
+        drop(held);
+        assert_eq!(fs::read_dir(&backups).unwrap().count(), 1);
+        assert!(!root.join("save-backup-making").exists());
+        assert!(copy_in(&other, &mine, "7952987A", &backups, "20261231-120000").is_ok());
+        assert_eq!(read_place(&mine, "7952987A").saves[0].name, "Other");
+        assert_eq!(fs::read_dir(mine.join("7952987A")).unwrap().count(), 2);
         let _ = fs::remove_dir_all(&root);
     }
 

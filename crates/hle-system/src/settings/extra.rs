@@ -6,11 +6,11 @@
 //! shader heap (read at the start, set by `hle nv-profile` as
 //! Administrator).
 
-use std::path::PathBuf;
 use std::sync::Mutex;
 
 use super::State;
-use super::menu;
+use super::{changes, menu};
+use crate::modules::gameinput::mouse;
 
 /// Where a start option is kept.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -269,81 +269,35 @@ pub(super) fn name(text: &'static str) -> &'static str {
     hle_core::i18n::lookup(text).unwrap_or(text)
 }
 
-/// The `controls.ini` the layer reads: the first of its places that is
-/// there (as `crate::modules::gameinput` looks), else one beside hle.exe.
-fn controls_path() -> PathBuf {
-    let mut places = Vec::new();
-    if let Ok(p) = std::env::var("HLE_CONTROLS_INI")
-        && !p.trim().is_empty()
-    {
-        places.push(PathBuf::from(p.trim()));
-    }
-    let exe = std::env::current_exe().ok();
-    if let Some(root) = exe.as_deref().and_then(|e| e.parent()).and_then(|p| p.parent()) {
-        places.push(root.join("controls.ini"));
-        places.push(root.join("data").join("7952987A").join("controls.ini"));
-    }
-    let beside = exe.as_deref().and_then(|e| e.parent()).map(|b| b.join("controls.ini"));
-    places.extend(beside.clone());
-    if let Ok(cwd) = std::env::current_dir() {
-        places.push(cwd.join("controls.ini"));
-    }
-    places.into_iter().find(|p| p.is_file()).or(beside).unwrap_or_else(|| PathBuf::from("controls.ini"))
-}
-
-fn controls_value(key: &str) -> Option<String> {
-    controls_value_at(&controls_path(), key)
-}
-
-/// `key`'s value in the `controls.ini` at `path`, decoded as the game reads
-/// it (UTF-16 or a code page too).
-fn controls_value_at(path: &std::path::Path, key: &str) -> Option<String> {
-    controls_value_in(&crate::modules::gameinput::mouse::decode_controls(&std::fs::read(path).ok()?), key)
-}
-
-/// `key`'s value in a `controls.ini` text as the game reads it
-/// (`crate::modules::gameinput::mouse`): its last line, empty values and a
-/// byte order mark skipped.
-fn controls_value_in(text: &str, key: &str) -> Option<String> {
-    crate::modules::gameinput::mouse::parse_ini_text(text).remove(&key.to_ascii_lowercase())
-}
-
-/// `key = to` in `controls.ini`, its other lines kept.
-fn set_controls_value(key: &str, to: &str) -> std::io::Result<()> {
-    set_controls_value_at(&controls_path(), key, to)
-}
-
-/// `key = to` in the `controls.ini` at `path`, decoded as the game reads it
-/// (UTF-16 or a code page too). A file that is there but cannot be read is
-/// left as it is: written from nothing, it would lose every other line.
-fn set_controls_value_at(path: &std::path::Path, key: &str, to: &str) -> std::io::Result<()> {
-    let text = match std::fs::read(path) {
-        Ok(bytes) => crate::modules::gameinput::mouse::decode_controls(&bytes),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
-        Err(e) => {
-            tracing::warn!(path = %path.display(), %e, "controls.ini not read, so not written");
-            return Err(e);
-        }
+/// The value of an option of `controls.ini` as the game has it now, in this row's words (a
+/// sensitivity between two of them: the nearer).
+fn controls_value(o: &Start) -> Option<usize> {
+    let word = match o.key {
+        "sensitivity" => return nearest(o, f64::from(mouse::look_sensitivity())),
+        "invert_y" => if mouse::look_invert_y() { "1" } else { "0" },
+        "wheel_invert" => if mouse::wheel_invert() { "1" } else { "0" },
+        "vehicle_auto_center" => mouse::vehicle_auto_center_mode().ini_value(),
+        _ => return None,
     };
-    let mut found = false;
-    let mut out: Vec<String> = text
-        .lines()
-        .map(|l| {
-            let k = l.split([';', '#']).next().unwrap_or("").split_once('=').map(|(k, _)| k.trim().to_owned());
-            // (A byte order mark before the first key is kept, not taken as part of it.)
-            if k.is_some_and(|k| k.trim_start_matches('\u{FEFF}').eq_ignore_ascii_case(key)) {
-                found = true;
-                let bom = if l.starts_with('\u{FEFF}') { "\u{FEFF}" } else { "" };
-                format!("{bom}{key} = {to}")
-            } else {
-                l.to_owned()
-            }
-        })
-        .collect();
-    if !found {
-        out.push(format!("{key} = {to}"));
+    o.values.iter().position(|(v, _)| *v == word)
+}
+
+/// The value of `o` nearest to the number `to`.
+fn nearest(o: &Start, to: f64) -> Option<usize> {
+    let far = |i: &usize| o.values[*i].0.parse::<f64>().map_or(f64::MAX, |v| (v - to).abs());
+    (0..o.values.len()).min_by(|a, b| far(a).total_cmp(&far(b)))
+}
+
+/// An option of `controls.ini` given to the game at once and written.
+fn set_controls_value(key: &str, to: &str) -> Result<(), String> {
+    match key {
+        "sensitivity" => mouse::set_sensitivity(to.parse().map_err(|_| format!("{to} is no number"))?),
+        "invert_y" => mouse::set_invert_y(to == "1"),
+        "wheel_invert" => mouse::set_wheel_invert(to == "1"),
+        "vehicle_auto_center" => mouse::set_vehicle_auto_center_mode(mouse::AutoCenterMode::parse(to).unwrap_or_default()),
+        _ => return Err(format!("no option {key}")),
     }
-    std::fs::write(path, out.join("\r\n") + "\r\n")
+    .map(|_| ())
 }
 
 /// The index of a start option's value as kept (0, the default, when not kept).
@@ -358,7 +312,7 @@ pub(super) fn current(s: &State, i: usize) -> usize {
     }
     let kept = match o.store {
         Store::Menu => menu::value(s, o.key),
-        Store::Controls => controls_value(o.key),
+        Store::Controls => return controls_value(o).unwrap_or_else(|| default_of(o)),
         Store::Options => return super::styles::current(s),
     };
     kept.and_then(|k| o.values.iter().position(|(v, _)| *v == k)).unwrap_or_else(|| default_of(o))
@@ -378,8 +332,77 @@ pub(super) fn default_of(o: &Start) -> usize {
     o.values.iter().position(|(v, _)| *v == word).unwrap_or(0)
 }
 
-/// Whether what goes first (the environment, the command line) fixes the option.
+/// What the launcher passed for an option of the menu's own file, which is not in it: the rows show
+/// it as the value there is. (Kept in the run; written with the next change.) Nothing for a start by
+/// hand, whose variables fix their rows ([`fixed`]).
+pub(super) fn give_passed(s: &mut State) {
+    if !changes::taken() {
+        return;
+    }
+    for o in STARTS.iter().filter(|o| o.store == Store::Menu) {
+        let Some(text) = o.first.and_then(passed) else { continue };
+        if let Some(i) = meant(o, &text) {
+            menu::try_value(s, o.key, (i != default_of(o)).then_some(o.values[i].0));
+        }
+    }
+    if super::menu::console_passed() {
+        let now = crate::console::current() == crate::console::Console::SeriesS;
+        menu::try_value(s, "console", Some(if now { "series-s" } else { "series-x" }));
+    }
+}
+
+/// The text the environment (not from the menu's file) or the command line has for `first`.
+fn passed(first: &'static str) -> Option<String> {
+    if first.starts_with("--") {
+        let mut args = std::env::args().skip_while(|a| a != first && !a.starts_with(&format!("{first}=")));
+        let found = args.next()?;
+        return found.split_once('=').map(|(_, v)| v.to_owned()).or_else(|| args.next());
+    }
+    let menus = SET_BY_MENU.lock().unwrap_or_else(|e| e.into_inner()).contains(&first);
+    std::env::var(first).ok().filter(|v| !v.trim().is_empty() && !menus)
+}
+
+/// The value of `o` a variable's text means: its own word, or another the variable takes for it.
+fn meant(o: &Start, text: &str) -> Option<usize> {
+    let text = text.trim().to_ascii_lowercase();
+    let at = |word: &str| o.values.iter().position(|(v, _)| *v == word);
+    let word = match (o.key, text.as_str()) {
+        ("advisor", _) => return at(if matches!(text.as_str(), "" | "0") { "1" } else { "0" }),
+        ("perf_overlay", "small" | "line") => "mini",
+        ("perf_overlay", "medium" | "full" | "on") => "1",
+        ("display_mode", "window") => "windowed",
+        (_, word) => word,
+    };
+    at(word)
+        .or_else(|| match word {
+            "on" | "true" | "yes" => at("1"),
+            "off" | "false" | "no" => at("0"),
+            _ => None,
+        })
+        .or_else(|| word.parse().ok().and_then(|n: f64| o.values.iter().position(|(v, _)| v.parse::<f64>().is_ok_and(|v| (v - n).abs() < 1e-4))))
+        // An amount of memory between two of the list: the row says the nearest, not the default.
+        .or_else(|| word.parse().ok().filter(|_| matches!(o.key, "stream_budget" | "card_budget")).and_then(|n| nearest(o, n)))
+}
+
+/// The option at its default in the file it is kept in; whether it was not.
+pub(super) fn back_to_default(s: &mut State, i: usize) -> bool {
+    let o = &STARTS[i];
+    match o.store {
+        Store::Menu if menu::value(s, o.key).is_some() => {
+            menu::set_value(s, o.key, None);
+            true
+        }
+        Store::Controls => mouse::back_to_default(o.key),
+        _ => false,
+    }
+}
+
+/// Whether what goes first (the environment, the command line) fixes the option: not when the
+/// launcher that passed it takes back what is changed here.
 pub(super) fn fixed(i: usize) -> bool {
+    if changes::taken() {
+        return false;
+    }
     match STARTS[i].first {
         Some(first) if first.starts_with("--") => std::env::args().any(|a| a == first || a.starts_with(&format!("{first}="))),
         Some(var) => std::env::var_os(var).is_some_and(|v| !v.is_empty()) && !SET_BY_MENU.lock().unwrap_or_else(|e| e.into_inner()).contains(&var),
@@ -403,13 +426,35 @@ pub(super) fn give_sticks(s: &State) {
     crate::modules::gameinput::sticks::set(left, right, curve, dead);
 }
 
+/// The counter's size `to` kept as the one from the start (`perf_overlay`, whose values are `panel_shown`'s).
+fn keep_counter(s: &mut State, to: usize) {
+    let o = &STARTS[start("perf_overlay").expect("the counter at the start")];
+    menu::set_value(s, o.key, (to != default_of(o)).then_some(o.values[to].0));
+    changes::note(o.key, o.values[to].0);
+}
+
+/// A start option's words: its name (`label`), or what it does (`about`). The counter is kept by the compact
+/// menu alone ([`set`]), which says so.
+pub(super) fn words(o: &Start, what: &str) -> &'static str {
+    let key = if o.key == "panel_shown" && super::look::compact::on() {
+        format!("compact.counter.{what}")
+    } else {
+        format!("look.start.{}.{what}", o.key)
+    };
+    hle_core::i18n::lookup(&key).unwrap_or_default()
+}
+
 /// A start option set to its value `to` and kept.
 pub(super) fn set(s: &mut State, i: usize, to: usize) {
     let o = &STARTS[i];
     let value = o.values[to].0;
     if o.key == "panel_shown" {
-        // At once and not kept: the panel at the start is `perf_overlay`'s.
+        // At once. The full menu keeps none of it: the counter at the start has a row there, `perf_overlay`. The
+        // compact one has this row alone, so what is chosen here is the next starts' too (F9 is for this game).
         hle_gpu::overlay::perf::set_size(hle_gpu::overlay::perf::Size::of(to as u32));
+        if super::look::compact::on() && start("perf_overlay").is_some_and(|i| !fixed(i)) {
+            keep_counter(s, to);
+        }
         println!("settings       menu: panel_shown -> {}", name(o.values[to].1));
         return;
     }
@@ -419,7 +464,11 @@ pub(super) fn set(s: &mut State, i: usize, to: usize) {
         Store::Menu if super::confirm::holds_start(s, o.key, before, to) => {
             menu::try_value(s, o.key, (to != default_of(o)).then_some(value));
         }
-        Store::Menu => menu::set_value(s, o.key, (to != default_of(o) && !value.is_empty()).then_some(value)),
+        Store::Menu => {
+            menu::set_value(s, o.key, (to != default_of(o) && !value.is_empty()).then_some(value));
+            changes::note(o.key, value);
+        }
+        // (Told by the store itself, which the keys of the game change too.)
         Store::Controls => {
             if let Err(e) = set_controls_value(o.key, value) {
                 println!("settings       menu: controls.ini not written ({e})");
@@ -427,6 +476,10 @@ pub(super) fn set(s: &mut State, i: usize, to: usize) {
         }
         // (At once, by each option's own way.)
         Store::Options => return super::styles::set(s, to),
+    }
+    if o.store == Store::Controls {
+        println!("settings       menu: {} -> {}", o.key, name(o.values[to].1));
+        return;
     }
     if o.key == "panel_wait_detail" {
         // At once: the card reads it at its next look.
@@ -500,6 +553,7 @@ pub(super) fn alt_enter_switched(s: &mut State, borderless: bool) {
     }
     super::confirm::window_switched(s);
     menu::set_value(s, o.key, (to != 0).then_some(o.values[to].0));
+    changes::note(o.key, o.values[to].0);
     println!("settings       Alt+Enter: display_mode -> {} (kept for the next start)", name(o.values[to].1));
 }
 
@@ -568,7 +622,7 @@ pub(super) fn restore_performance_preset(s: &mut State) {
         .filter_map(|&(key, _)| {
             let value = menu::value(s, &performance_backup_key(key))?;
             let index = s.opts.iter().position(|o| o.def.key == key)?;
-            Some((index, super::parse(s.opts[index].def, &value)?))
+            Some((index, super::parse_kept(&mut s.opts[index], &value)?))
         })
         .collect();
 
@@ -594,7 +648,8 @@ pub(super) fn toggle_performance_preset(s: &mut State) {
 
 /// Starts hle again with the same command line and ends this run. The
 /// variables `hle run` set from the menu's file are left out, so the new
-/// run reads that file again. False if the new run could not be started:
+/// run reads that file again, and so is what the launcher passed for an
+/// option changed since ([`changes::for_restart`]). False if the new run could not be started:
 /// this run goes on, and nothing of its end (the pipelines' save) is done.
 pub(super) fn restart() -> bool {
     restart_with(crate::modules::lifecycle::spawn_after_us, || {
@@ -619,7 +674,7 @@ fn restart_with(
 ) -> bool {
     let Ok(exe) = std::env::current_exe() else { return false };
     let mut cmd = std::process::Command::new(exe);
-    cmd.args(std::env::args_os().skip(1));
+    changes::for_restart(&mut cmd, std::env::args_os().skip(1).collect());
     for var in SET_BY_MENU.lock().unwrap_or_else(|e| e.into_inner()).iter() {
         cmd.env_remove(var);
     }
@@ -728,6 +783,28 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_counter_chosen_in_the_compact_menu_is_the_one_from_the_start() {
+        let dir = std::env::temp_dir().join(format!("hle-counter-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("a scratch folder");
+        let mut s = State {
+            path: dir.join("settings.ini"),
+            file: super::super::file::File::parse(&super::super::file::default_text()),
+            opts: Vec::new(),
+            menu: Default::default(),
+            manager: None,
+            live: false,
+            applied: false,
+        };
+        let row = super::start("perf_overlay").expect("a row");
+        for (to, kept) in [(2, Some("mini")), (3, Some("1")), (0, None)] {
+            super::keep_counter(&mut s, to);
+            assert_eq!(menu::value(&s, "perf_overlay").as_deref(), kept);
+            assert_eq!(super::current(&s, row), to);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn the_counters_rows_name_its_sizes_in_order() {
         use hle_gpu::overlay::perf::{SIZES, Size};
         for key in ["perf_overlay", "panel_shown"] {
@@ -767,77 +844,6 @@ mod tests {
             Some("shader heap: 512 MiB, the driver's default (`hle nv-profile` raises it)")
         );
         assert_eq!(heap_line(Some(Some(2048))).as_deref(), Some("shader heap: 2048 MiB, from the driver profile"));
-    }
-
-    /// A start option toggled in a UTF-16 controls.ini (PowerShell 5's `>`)
-    /// changes its line and keeps the others, instead of writing a file of
-    /// that one line.
-    #[test]
-    fn a_toggle_in_a_utf16_controls_ini_keeps_its_other_lines() {
-        let dir = std::env::temp_dir().join(format!("hle-extra-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).expect("a scratch folder");
-        let path = dir.join("controls.ini");
-        let text = "jump = E\r\nkeyboard_driving = 0\r\nsensitivity = 2\r\n";
-        let mut bytes = vec![0xFF, 0xFE];
-        bytes.extend(text.encode_utf16().flat_map(u16::to_le_bytes));
-        std::fs::write(&path, bytes).expect("the file written");
-        set_controls_value_at(&path, "keyboard_driving", "1").expect("written");
-        let after = std::fs::read_to_string(&path).unwrap_or_default();
-        let _ = std::fs::remove_dir_all(&dir);
-        assert_eq!(
-            after,
-            "jump = E\r\nkeyboard_driving = 1\r\nsensitivity = 2\r\n"
-        );
-    }
-
-    /// A start option's row reads a UTF-16 controls.ini, and a first key
-    /// after a UTF-8 byte order mark, as the game does: the value in the
-    /// file, not the default.
-    #[test]
-    fn a_row_reads_its_value_from_a_utf16_or_bom_controls_ini() {
-        let dir = std::env::temp_dir().join(format!("hle-extra-read16-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).expect("a scratch folder");
-        let wide = dir.join("wide.ini");
-        let mut bytes = vec![0xFF, 0xFE];
-        bytes.extend("jump = E\r\nsensitivity = 2\r\n".encode_utf16().flat_map(u16::to_le_bytes));
-        std::fs::write(&wide, bytes).expect("the file written");
-        let bom = dir.join("bom.ini");
-        std::fs::write(&bom, "\u{FEFF}sensitivity = 1.5\r\njump = E\r\n").expect("the file written");
-        let (from_wide, from_bom) = (controls_value_at(&wide, "sensitivity"), controls_value_at(&bom, "sensitivity"));
-        let _ = std::fs::remove_dir_all(&dir);
-        assert_eq!(from_wide.as_deref(), Some("2"));
-        assert_eq!(from_bom.as_deref(), Some("1.5"));
-    }
-
-    /// A key on the first line of a controls.ini saved as UTF-8 with a byte
-    /// order mark is changed in place, not written a second time at the end.
-    #[test]
-    fn a_toggle_of_the_first_key_after_a_bom_changes_that_line() {
-        let dir = std::env::temp_dir().join(format!("hle-extra-bom-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).expect("a scratch folder");
-        let path = dir.join("controls.ini");
-        std::fs::write(&path, "\u{FEFF}sensitivity = 2\r\njump = E\r\n").expect("the file written");
-        set_controls_value_at(&path, "sensitivity", "3").expect("written");
-        let after = std::fs::read_to_string(&path).unwrap_or_default();
-        let _ = std::fs::remove_dir_all(&dir);
-        assert_eq!(after, "\u{FEFF}sensitivity = 3\r\njump = E\r\n");
-    }
-
-    /// A missing controls.ini is made with the one line; one that is there
-    /// but cannot be read (here a folder by that name) is not written over.
-    #[test]
-    fn a_controls_ini_that_cannot_be_read_is_not_written_over() {
-        let dir = std::env::temp_dir().join(format!("hle-extra-unread-{}", std::process::id()));
-        std::fs::create_dir_all(dir.join("folder.ini")).expect("a scratch folder");
-        let missing = dir.join("missing.ini");
-        set_controls_value_at(&missing, "keyboard_driving", "1").expect("made");
-        let made = std::fs::read_to_string(&missing).unwrap_or_default();
-        let refused = set_controls_value_at(&dir.join("folder.ini"), "keyboard_driving", "1");
-        let still_a_folder = dir.join("folder.ini").is_dir();
-        let _ = std::fs::remove_dir_all(&dir);
-        assert_eq!(made, "keyboard_driving = 1\r\n");
-        assert!(refused.is_err());
-        assert!(still_a_folder);
     }
 
     #[test]
@@ -892,15 +898,38 @@ mod tests {
         assert!(!file_off.contains("display_mode"), "{file_off:?}");
     }
 
+    /// What the launcher passes for an option is one of its row's values, so the row shows it.
     #[test]
-    fn a_controls_row_shows_the_value_the_game_reads() {
-        // `crate::modules::gameinput::mouse` takes a key's last line, skips
-        // empty values and a byte order mark; the row must show the same.
-        let text = "\u{FEFF}sensitivity = 2\ninvert_y = 1\nINVERT_Y = 0\nwheel_invert = 1\nwheel_invert =\n";
-        assert_eq!(controls_value_in(text, "sensitivity").as_deref(), Some("2"));
-        assert_eq!(controls_value_in(text, "invert_y").as_deref(), Some("0"));
-        assert_eq!(controls_value_in(text, "wheel_invert").as_deref(), Some("1"));
-        assert_eq!(controls_value_in(text, "vehicle_auto_center"), None);
+    fn the_words_the_launcher_passes_are_values_of_the_rows() {
+        for (key, text, word) in [
+            ("controls", "mnk", "mnk"),
+            ("prompts", "playstation", "playstation"),
+            ("ds_triggers", "0", "0"),
+            ("ds_haptics", "1", "1"),
+            ("fsr_version", "3.1", "3.1"),
+            ("perf_overlay", "fps", "fps"),
+            ("perf_overlay", "mini", "mini"),
+            ("perf_overlay", "medium", "1"),
+            ("display_mode", "windowed", "windowed"),
+            ("display_mode", "borderless", "borderless"),
+            ("stretch", "1", "1"),
+            ("advisor", "1", "0"),
+            ("stream_budget", "3000", "3000"),
+            ("sensitivity", "1.50", "1.5"),
+            ("vehicle_auto_center", "off", "0"),
+        ] {
+            let o = &STARTS[start(key).expect("a row")];
+            assert_eq!(meant(o, text).map(|i| o.values[i].0), Some(word), "{key}={text}");
+        }
+        assert_eq!(meant(&STARTS[start("controls").expect("a row")], "wheel"), None);
+    }
+
+    #[test]
+    fn a_sensitivity_between_two_values_shows_the_nearer() {
+        let o = &STARTS[start("sensitivity").expect("a row")];
+        for (at, word) in [(1.0, "1"), (1.1, "1"), (1.2, "1.25"), (0.05, "0.25"), (9.0, "3")] {
+            assert_eq!(nearest(o, at).map(|i| o.values[i].0), Some(word), "{at}");
+        }
     }
 
     #[test]

@@ -1485,6 +1485,7 @@ extern "system" fn present(
     // met at a present" (each wait passed so, the first 16) and "a queue
     // still held a submission at a present" (once).
     release_held_at_present(crate::host::late());
+    crate::frame::before_present();
     let frame = FRAMES.fetch_add(1, Ordering::Relaxed) + 1;
     if cfg!(feature = "diagnostics") && frame.is_power_of_two() {
         let (draws, dispatches) = crate::list::take_counts();

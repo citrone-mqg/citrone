@@ -10,8 +10,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::care::{self, Json};
-use crate::window::{args, choice, game_settings_file, local_dir, local_time, paths};
-use crate::{COMMIT, json_str, json_string_field, read_choices};
+use crate::window::{args, game_settings_file, local_dir, local_time, paths};
+use crate::{COMMIT, json_str, json_string_field};
 
 /// The page's messages that are this module's; true when `name` was one.
 pub(crate) fn message(name: &str, data: &[&str]) -> bool {
@@ -98,13 +98,8 @@ pub(crate) fn facts(j: &str) -> String {
 
 /// The data folder and the title of the saves the next start uses; None when there are none yet.
 fn saves_here() -> Result<Option<(PathBuf, String)>, String> {
-    let p = paths();
-    let settings = read_choices(&p.settings, p.settings_given)?;
-    let Ok(file) = game_settings_file() else {
-        // A folder of the player's own that is not there now (a drive taken out) is not "no saves".
-        let own = choice(&settings, "DataDir");
-        return if own.is_empty() || Path::new(&own).is_dir() { Ok(None) } else { Err(format!("{own} is not there.")) };
-    };
+    // (A folder of the player's own that is not there now, a drive taken out, is an error: not "no saves".)
+    let file = game_settings_file()?;
     let place = || Some((file.parent()?.parent()?.to_path_buf(), file.parent()?.file_name()?.to_str()?.to_owned()));
     Ok(place().filter(|(data, title)| data.join(title).join("saves").is_dir()))
 }
@@ -153,7 +148,7 @@ pub(crate) fn why(state: &str, lines: &[String]) -> String {
         "changed" => ("Files of the program were changed by hand.", "Put them back, then try again."),
         "own" => ("This copy has changes of its own, so it cannot move forward.", "Get a fresh copy: your saves are kept apart from it."),
         "network" => ("The download did not work.", "Check the internet connection, then try again."),
-        "disk" => ("The disk is full.", "Make some room, then try again."),
+        "disk" => ("There is too little room on the disk.", "Make some room (1 GB is enough), then try again."),
         "denied" => ("Windows did not let the program change its files.", "Check that its folder is not read-only, then try again."),
         "inuse" => ("A file is in use by another program.", "Close what uses it, then try again."),
         "virus" => ("The antivirus stopped one of the new files.", "Its history says which one and why."),
@@ -235,7 +230,7 @@ mod tests {
         assert_eq!(why("null", &lines("x")), "null");
         assert_eq!(why(r#"{"step":1,"why":""}"#, &[]), "null");
         assert!(why(r#"{"step":1,"why":"game"}"#, &[]).starts_with(r#"{"text":"The game is open.","fix":"#));
-        assert!(why(r#"{"why":"build"}"#, &lines("error: ... (os error 112)")).contains("disk is full"));
+        assert!(why(r#"{"why":"build"}"#, &lines("error: ... (os error 112)")).contains("too little room on the disk"));
         assert!(why(r#"{"why":"build"}"#, &lines("error[E0425]")).contains("build did not work"));
         // What the script knows is not guessed again.
         assert!(why(r#"{"why":"lock"}"#, &lines("(os error 5)")).contains("Another build"));

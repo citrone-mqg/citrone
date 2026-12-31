@@ -129,6 +129,7 @@ main{flex:1;min-width:0;height:100%;position:relative;background:var(--ground)}
 .vrow .vs{flex:1;min-width:0;font-size:12px;color:var(--mute);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .vrow .vd{flex:none;font-size:12px;color:var(--mute);font-variant-numeric:tabular-nums}
 .vrow ul{margin:0;padding:0 14px 10px 32px;font-size:12px;line-height:17px;color:var(--soft)}
+.vrow li b{font-weight:600;color:var(--text)}.vrow li code{font-family:var(--mono);font-size:11.5px}
 .vrow .chev{transition:transform .15s;color:var(--mute);width:16px;height:16px}
 .vrow:not(.open) .chev{transform:rotate(-90deg)}
 /* The Lab's advice */
@@ -193,7 +194,7 @@ kbd{font-family:var(--mono);font-size:11px;color:var(--text);background:var(--ra
 .fthead,.ftmain{display:grid;grid-template-columns:minmax(0,1.3fr) minmax(0,1.4fr) minmax(0,.9fr) auto;gap:12px;align-items:center;padding:8px 14px}
 .fthead{font-size:11px;color:var(--mute);letter-spacing:.06em;text-transform:uppercase;border-bottom:1px solid var(--cardline)}
 .ftrow+.ftrow{border-top:1px solid var(--cardline)}
-.ftmain{cursor:pointer}
+.ftmain{cursor:pointer;width:100%;text-align:left}
 .ftmain:hover{background:var(--raised)}
 .ftname{font-weight:600;color:var(--text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .ftsave{color:var(--soft);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13px}
@@ -316,7 +317,7 @@ select:hover,select:focus{border-color:var(--edge)}
   border-radius:9px;padding:10px 12px;word-break:break-all;white-space:pre-wrap}
 .none{padding:24px 4px}
 
-#toast{position:fixed;right:18px;top:14px;max-width:420px;display:flex;flex-direction:column;gap:8px;z-index:5}
+#toast{position:fixed;right:18px;top:14px;max-width:420px;display:flex;flex-direction:column;gap:8px;z-index:30}
 .toast{display:flex;gap:10px;align-items:flex-start;padding:10px 12px;border-radius:10px;background:var(--card);border:1px solid var(--bad-line);
   color:var(--text);font-size:12.5px;line-height:17px;box-shadow:0 6px 24px var(--shade)}
 .toast .x{color:var(--text);opacity:.7;flex:none;padding:0 2px}
@@ -386,6 +387,17 @@ body.pad #padhint{display:flex}
 'use strict';
 // The choices, built into the exe from `scripts\launcher.ps1 -Spec` (apps/hle-launcher/src/ui/spec.json).
 const SPEC = /*SPEC*/null;
+// The exe: lines of text out (`what\n<data>`), JSON objects in.
+const view = window.chrome && window.chrome.webview;
+function post(text) { if (view) view.postMessage(text); }
+// What this window keeps from one opening to the next. The browser's own storage is refused to a page the exe
+// gives as a text, so the exe keeps it (launcher/src/kept.rs) and has it in the page when it opens.
+const KEPT = /*KEPT*/null || {};
+const store = {
+  getItem: k => (Object.prototype.hasOwnProperty.call(KEPT, k) ? KEPT[k] : null),
+  setItem(k, v) { v = String(v); if (KEPT[k] !== v) { KEPT[k] = v; post('keep\n' + k + '\n' + v); } },
+  removeItem(k) { if (Object.prototype.hasOwnProperty.call(KEPT, k)) { delete KEPT[k]; post('keep\n' + k); } },
+};
 // The window's words in Italian (LauncherLanguage=it; English is the default and needs nothing), built
 // into the exe from lang-it.json: whole texts, a few patterns for those with a number or a name in
 // them, and each choice's first sentence. What has no translation stays in English.
@@ -607,23 +619,45 @@ function engineAlone(e) {
   return ['By itself it does nothing: it also needs ' + say(0, (name, v) => `“${name}”` + (v ? ` set to “${v}”` : ' turned on')) + '.',
     'Da sola non fa niente: serve anche ' + say(1, (name, v) => `«${name}»` + (v ? ` su «${v}»` : ' accesa')) + '.'];
 }
-// Graphics' Show advanced (this window's own), and the testers' mode that shows the Lab.
-let showAdvanced = false, testerMode = false;
-try { showAdvanced = localStorage.getItem('hle-advanced') === '1'; testerMode = localStorage.getItem('hle-tester') === '1'; } catch (e) { /* defaults */ }
-function setShowAdvanced(on) { showAdvanced = on; try { localStorage.setItem('hle-advanced', on ? '1' : '0'); } catch (e) { /* this window only */ } render(); }
-function setTesterMode(on) { testerMode = on; try { localStorage.setItem('hle-tester', on ? '1' : '0'); } catch (e) { /* this window only */ } render(); }
+// Graphics' Show advanced (kept by this window), and the testers' mode that shows the Lab.
+let showAdvanced = store.getItem('hle-advanced') === '1', testerMode = store.getItem('hle-tester') === '1';
+function setShowAdvanced(on) { showAdvanced = on; store.setItem('hle-advanced', on ? '1' : '0'); render(); }
+function setTesterMode(on) { testerMode = on; store.setItem('hle-tester', on ? '1' : '0'); render(); }
 // What some Lab settings did when tried here (launcher/src/lab.rs, ui/lab-tried.json): key → words.
 const TRIED = /*TRIED*/null;
 // The Lab settings the F10 menu's compact style has (its Shadows section, crates/hle-system/src/settings/look/compact.rs);
 // the others are in F10 only with the classic menu style.
 const F10_KEYS = ['directional_shadow_quality', 'shadow_soft_shadows', 'rt_directional_shadows', 'directional_screen_space_shadow_quality', 'rt_local_shadows', 'shadow_alpha_shadow_quality', 'shadow_grass_shadows'];
-const IT_PATTERNS = IT ? IT.patterns.map(([r, to]) => [new RegExp(r), to]) : [];
+// (A pattern's third: the groups that are texts of their own, translated too.)
+const IT_PATTERNS = IT ? IT.patterns.map(([r, to, own]) => [new RegExp(r), to, own]) : [];
+const IT_SEEN = new Map();
 let LANG = 'en';
+function trWhole(t) {
+  if (Object.prototype.hasOwnProperty.call(IT.exact, t)) return IT.exact[t];
+  for (const [re, to, own] of IT_PATTERNS) {
+    const m = re.exec(t);
+    if (m) return to.replace(/\$(\d)/g, (_, i) => (own && own.includes(Number(i)) ? tr(m[i]) : m[i] || ''));
+  }
+  return null;
+}
+// A text of several sentences with no line of its own: each by itself, when every one has its Italian.
+function trSentences(t) {
+  const whole = trWhole(t);
+  if (whole != null) return whole;
+  for (const x of [...t.matchAll(/[.?!] (?=[A-Z0-9])/g)].reverse()) {
+    const a = trWhole(t.slice(0, x.index + 1)), b = a == null ? null : trSentences(t.slice(x.index + 2));
+    if (b != null) return a + ' ' + b.charAt(0).toUpperCase() + b.slice(1);
+  }
+  return null;
+}
 function tr(t) {
   if (LANG !== 'it' || !IT || typeof t !== 'string' || !t) return t;
-  if (Object.prototype.hasOwnProperty.call(IT.exact, t)) return IT.exact[t];
-  for (const [re, to] of IT_PATTERNS) if (re.test(t)) return t.replace(re, to);
-  return t;
+  if (!IT_SEEN.has(t)) {
+    if (IT_SEEN.size > 5000) IT_SEEN.clear();
+    IT_SEEN.set(t, trSentences(t));
+  }
+  const s = IT_SEEN.get(t);
+  return s == null ? t : s;
 }
 // LauncherLanguage: auto follows Windows' own language (init.pc.ui, as en-US or it-IT).
 function setLang(v) {
@@ -633,17 +667,13 @@ function setLang(v) {
 }
 
 // ---------------------------------------------------------------------------------------------
-// The exe: lines of text out (`what\n<data>`), JSON objects in.
-const view = window.chrome && window.chrome.webview;
-function post(text) { if (view) view.postMessage(text); }
-
 const has = (o, k) => o != null && Object.prototype.hasOwnProperty.call(o, k);
 const LEVEL = { ok: 'var(--ok)', warn: 'var(--warn)', bad: 'var(--bad)' };
 const cap = t => (t ? t.charAt(0).toUpperCase() + t.slice(1) : t);
 
 // ---------------------------------------------------------------------------------------------
 // The choices file, read and written as launcher.ps1's Read-Choices / Save-Choices do: the first
-// option of each choice by default, a key or value it does not offer left out (names and values
+// option of each choice by default, a key or value no start takes left out (names and values
 // matched without regard to case, as PowerShell does), the old preload names taken to their new
 // ones; written whole, in the same order, CRLF.
 const OPTION_KEYS = Object.keys(SPEC.options);
@@ -658,7 +688,19 @@ function defaults() {
   return s;
 }
 
+// What the list of k has: its entries, and the choice itself where it is none of them (a value of the F10
+// menu, a resolution of another screen), in its place among the numbers.
 function offered(k) {
+  const list = offeredHere(k), v = S[k];
+  if (!list || list.some(o => o[0] === v)) return list;
+  const also = has(SPEC.accepts, k) ? SPEC.accepts[k] : null, known = (Array.isArray(also) ? also : SPEC.options[k]).find(o => o[0] === v);
+  if (!known && (!also || Array.isArray(also))) return list;
+  const n = Number(v), at = known ? -1 : list.findIndex((o, i) => i > 0 && Number(o[0]) > n);
+  const mine = [v, k === 'Output' ? known[1] + ' (' + L('not on this screen', 'non su questo schermo') + ')' : known ? known[1] : k === 'StreamBudget' ? v + ' MB' : k === 'Exposure' && n > 0 ? '+' + v : v];
+  return at < 0 ? [...list, mine] : [...list.slice(0, at), mine, ...list.slice(at)];
+}
+
+function offeredHere(k) {
   if (k === 'Output' && facts && Array.isArray(facts.output)) return facts.output;
   // Max names this PC's count of logical processors, as -Facts found it.
   const threads = facts && facts.pc ? Number(facts.pc.threads) : 0;
@@ -686,9 +728,8 @@ function parseChoices(text) {
     if (!k) continue;
     let v = m[2].trim();
     if (has(SPEC.options, k)) {
-      const o = SPEC.options[k].find(x => x[0].toLowerCase() === v.toLowerCase());
-      if (!o) continue;
-      v = o[0];
+      v = takenValue(SPEC, k, v);
+      if (v === null) continue;
     }
     if (k === 'WarmPreset') {
       const old = sameKey(SPEC.renamedPresets, v);
@@ -725,6 +766,7 @@ let lab = null;           // the Lab as the exe read it: { file, values{}, why, 
 let stopArmed = false;
 const opened = new Set(); // rows whose whole help is shown
 let saveTimer = 0, stopTimer = 0;
+let saveOwed = false;     // typed in a text row and not written yet
 let shotSent = false;
 let mem = null;           // the last `memory` (launcher.ps1 -Memory: the Memory tab, and Home's page-file line)
 let memError = '';
@@ -835,15 +877,9 @@ const NAMES = {
 };
 // Rows only for an ultrawide output: a tag on the name says so.
 const WIDE_ONLY = ['HudScale', 'HudPlacement'];
-// Choices the F10 menu has too, and what that means (a tag on the name, its words on hover).
-const F10_ROWS = { FrameRate: 'start', FrameGen: 'start', AntiLag: 'start', Sharpening: 'start', TextureDetail: 'start', Exposure: 'start',
-  HudScale: 'start', HudPlacement: 'start', Fsr: 'start', EmptyLists: 'also', Language: 'also', DsTriggers: 'also', DsHaptics: 'also',
-  Controls: 'wins', Prompts: 'wins', FsrVersion: 'wins' };
-const F10_WORDS = {
-  start: 'Also in the F10 menu. Each start begins from this choice; a change in F10 lasts until the game closes.',
-  also: 'Also in the F10 menu.',
-  wins: 'Also in the F10 menu. Set here, this choice wins over it.',
-};
+// Choices the F10 menu has too (TAKEN_ROWS), and what that means (a tag on the name, its words on hover).
+const inF10 = k => Object.values(TAKEN_ROWS).some(r => r[0] === k);
+const F10_WORDS = 'Also in the F10 menu. A change made there is kept, and shows here when the game closes.';
 // Choices shown in the order of their values (the default among them), not with the default first:
 // only how the list is shown, the file keeps the same values.
 const SHOWN_IN_ORDER = ['HdrPaperWhite', 'Exposure', 'HudScale', 'MouseSens'];
@@ -879,7 +915,7 @@ function helpOf(k) {
 function optLabel(k, o, plain) {
   if (o[0] === 'preset' && has(SPEC.tuning, k)) {
     const shown = facts && facts.tuneShown ? facts.tuneShown[k] : '';
-    return shown ? `Preset's (${shown})` : "Preset's";
+    return shown ? L(`Preset's (${shown})`, `Del profilo (${shown})`) : L("Preset's", 'Del profilo');
   }
   const opts = SPEC.options[k];
   const first = opts && opts[0] && opts[0][0] === o[0];
@@ -911,15 +947,13 @@ function languageName(tag) {
   try { return cap(new Intl.DisplayNames([tag], { type: 'language' }).of(tag.split('-')[0])); } catch (e) { return tag; }
 }
 
-// The engine's workers for shaders by default (crates/hle-gpu/src/pipeline/make.rs): by logical
-// processors and RAM, at most 24 at the menu; on an AMD card 8 in play. [at the menu, in play].
+// The engine's workers for shaders by default (crates/hle-gpu/src/pipeline/make.rs, counts_for): at the menu
+// one for each logical processor, up to 24, those past what the RAM is sure to hold only while it is free; in
+// play by processors and RAM, on an AMD card 8 at most. [at the menu, in play].
 function autoThreads(threads, ramGB, amd) {
   const cap = ramGB <= 0 ? 8 : ramGB <= 16 ? 4 : ramGB <= 24 ? 6 : ramGB <= 32 ? 12 : ramGB <= 64 ? 16 : 24;
   const play = Math.max(2, Math.min(Math.min(Math.max(Math.floor(threads * 3 / 4), 2), 24), cap));
-  let hold = Math.max(Math.min(Math.min(Math.max(threads, 2), 24), cap), play);
-  if (!amd) return [hold, play];
-  const inPlay = Math.min(play, 8);
-  return [Math.max(Math.min(hold, 24), inPlay), inPlay];
+  return [Math.max(play, Math.min(Math.max(threads, 2), 24)), amd ? Math.min(play, 8) : play];
 }
 
 // The fixed entry of k that its default (Automatic) comes to on this PC, when there is one and the
@@ -1007,7 +1041,7 @@ function liveValue(k) {
       const p = f && f.pc;
       if (!p || !(p.threads > 0)) return '';
       const [menu, play] = autoThreads(Number(p.threads), Number(p.ramGB) || 0, (p.cards || []).some(c => /AMD|Radeon/i.test(c)));
-      return menu === play ? String(menu) : `${menu} at the menu, ${play} in play`;
+      return menu === play ? L(`up to ${menu}`, `fino a ${menu}`) : L(`up to ${menu} at the menu, ${play} in play`, `fino a ${menu} al menu, ${play} in gioco`);
     }
     case 'HdrMaxNits':
       if (!pc || pc.hdr == null) return '';
@@ -1095,28 +1129,34 @@ function icon(name, style) {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Changes: kept 400 ms after the last one, then checked again.
+// Changes: kept at once (the window can be closed right after one), then checked again 400 ms after the
+// last. What is typed in a text row is kept with that check, a letter at a time would be too often.
 function changed() {
   careChanged();
+  keepChoices();
   clearTimeout(saveTimer);
   saveTimer = setTimeout(flush, 400);
   render();
+}
+function keepChoices() {
+  saveOwed = false;
+  takenMark();
+  post('save\n' + serialize());
 }
 
 function flush() {
   clearTimeout(saveTimer);
   saveTimer = 0;
-  post('save\n' + serialize());
+  if (saveOwed) keepChoices();
   askFacts();
 }
 
 // Before Start or Preload now: a change still waiting is kept first (launcher.ps1 -Run reads the
-// file), without a check of its own beside the start.
+// file), without a check of its own beside the start. So is one that could not be written before.
 function keepNow() {
-  if (!saveTimer) return;
   clearTimeout(saveTimer);
   saveTimer = 0;
-  post('save\n' + serialize());
+  if (saveOwed) keepChoices();
 }
 
 function askFacts() {
@@ -1179,21 +1219,50 @@ function setZoom(pct) {
 }
 
 function toast(text) {
-  const box = document.getElementById('toast');
-  const t = h('div', { class: 'toast', role: 'alert' }, h('div', { style: 'flex:1;min-width:0' }, tr(text)),
+  const box = document.getElementById('toast'), said = tr(text);
+  // The same words again: once, from now.
+  for (const old of box.children) if (old.firstChild.textContent === said) { old.remove(); break; }
+  const t = h('div', { class: 'toast', role: 'alert' }, h('div', { style: 'flex:1;min-width:0' }, said),
     h('button', { class: 'x', 'aria-label': 'Close', onclick: () => t.remove() }, '✕'));
   box.append(t);
   setTimeout(() => t.remove(), 8000);
 }
 
+// Drawing the page again under an open list would shut it, and under a button held down would lose its
+// click: what the program sends meanwhile is drawn right after.
+let pressedAt = 0, listPicked = false, drawOwed = 0;
+function handsOn() {
+  if (pressedAt && performance.now() - pressedAt < 1200) return true;
+  const a = document.activeElement;
+  if (listPicked || !a || a.tagName !== 'SELECT') return false;
+  try { return a.matches(':open'); } catch (e) { return false; }
+}
+window.addEventListener('pointerdown', e => { pressedAt = e.target.closest && e.target.closest('button') ? performance.now() : 0; }, true);
+window.addEventListener('click', () => { pressedAt = 0; }, true);
+const letGo = () => setTimeout(() => {
+  pressedAt = 0;
+  if (!drawOwed) return;
+  clearTimeout(drawOwed);
+  drawOwed = 0;
+  render();
+}, 0);
+window.addEventListener('pointerup', letGo, true);
+window.addEventListener('pointercancel', letGo, true);
+window.addEventListener('blur', letGo);
+window.addEventListener('change', e => { if (e.target.tagName === 'SELECT') { listPicked = true; setTimeout(() => { listPicked = false; }, 0); } }, true);
+
 // ---------------------------------------------------------------------------------------------
 // Rendering (all of it, keeping the focus, the caret and the scroll where they were)
 function render() {
+  if (handsOn()) {
+    if (!drawOwed) drawOwed = setTimeout(() => { drawOwed = 0; render(); }, 200);
+    return;
+  }
   const a = document.activeElement;
   const id = a && a.id;
   const sel = id && a.tagName === 'INPUT' ? [a.selectionStart, a.selectionEnd] : null;
-  // With a controller, an element without an id is found again by its place and its words.
-  const padAt = padOn && !id ? padPlaceOf(a) : null;
+  // With a controller or the keyboard, an element without an id is found again by its place and its words.
+  const padAt = byKeys() && !id ? padPlaceOf(a) : null;
   const scrolls = {};
   document.querySelectorAll('[data-scroll]').forEach(e => { scrolls[e.dataset.scroll] = e.scrollTop; });
 
@@ -1221,6 +1290,9 @@ function render() {
   padHint();
   afterDraw();
 }
+
+// The focus is what moves on the page: a controller, or the keyboard (home.js, `keys`).
+function byKeys() { return padOn || document.body.classList.contains('keys'); }
 
 // How many choices of a tab are away from their default (the Lab: its changed settings and tests).
 function navCount(p) {
@@ -1258,8 +1330,8 @@ function homeWarnings() {
   const w = facts && Array.isArray(facts.warnings) ? facts.warnings.slice() : [];
   if (mem && mem.short) w.push(mem.short);
   // A game this window did not start (an earlier window's): Start waits until it is closed.
-  if (gameOpenElsewhere && !run) w.push(L('Game open: one is already running (hle.exe, started before this window). Close it, then Start.',
-    'Gioco aperto: ce n\'è già uno in corso (hle.exe, avviato prima di questa finestra). Chiudilo, poi Start.'));
+  if (gameOpenElsewhere && !run) w.push(L('Game open: one is already running (hle.exe, started before this window). Close it, then Play.',
+    'Gioco aperto: ce n\'è già uno in corso (hle.exe, avviato prima di questa finestra). Chiudilo, poi Gioca.'));
   return w;
 }
 
@@ -1295,7 +1367,7 @@ function statusRows() {
     title: 'Forget the copy found before and search this PC again', onclick: searchAgain };
   warnOf(/^Game:/);
   if (searching) add({ id: 'game', name: 'Game', level: 'wait', state: 'Looking…', info: lookingText(), infoId: 'game-elapsed' });
-  else if (e && e.path && e.level === 'ok') add({ id: 'game', name: 'Game', level: 'ok', state: 'Found', info: e.path + (e.from ? ' (' + e.from + ')' : ''), acts: [Object.assign(browse(false), { label: 'Change', only: true })] });
+  else if (e && e.path && e.level === 'ok') add({ id: 'game', name: 'Game', level: 'ok', state: 'Found', info: e.path + (e.from ? ' (' + tr(e.from) + ')' : ''), acts: [Object.assign(browse(false), { label: 'Change', only: true })] });
   else if (e && e.path && e.level !== 'bad') add({ id: 'game', name: 'Game', level: 'warn', state: 'Check it', info: e.text || e.path, acts: [browse(true)] });
   else if (e) {
     const notes = facts.search && Array.isArray(facts.search.notes) ? facts.search.notes : [];
@@ -1370,7 +1442,7 @@ function statusRows() {
     else if (updateAvailable()) {
       const blockedBy = run || u.running ? 'Close the game first.' : '';
       add({ id: 'update', name: 'Update', level: 'news', state: u.state === 'rebuild' ? 'Rebuild' : 'Available',
-        info: blockedBy || (u.state === 'rebuild' ? 'The files are newer than this launcher.' : (u.latestShort ? u.latestShort + ' · ' : '') + tr(`${u.count} change${u.count === 1 ? '' : 's'} since this version.`)),
+        info: blockedBy || (u.state === 'rebuild' ? 'The files are newer than this launcher.' : (u.latestShort ? u.latestShort + ' · ' : '') + L(`${u.count} change${u.count === 1 ? '' : 's'} since this version.`, `${u.count} novità dopo questa versione.`)),
         acts: [{ label: "What's new", icon: 'log', only: true, id: 'update-home-news', onclick: () => go('updates') },
           { label: u.state === 'rebuild' ? 'Build now' : 'Update', icon: 'update', go: true, id: 'update-home-now', disabled: !u.canUpdate || !!run, title: u.canUpdate ? null : 'The Update tab says what is missing', onclick: askUpdate }] });
     } else if (updChecking) add({ id: 'update', name: 'Update', level: 'wait', state: 'Checking…', info: '' });
@@ -1396,9 +1468,9 @@ function statusRows() {
   // The saves' backups.
   const sv = saves && saves.mine;
   if (sv && Array.isArray(sv.saves) && sv.saves.length) {
-    const busy = savesBusy || !!run;
+    const busy = savesBusy || !!run || gameOpenElsewhere;
     const lastB = saves.last ? backupWhen(saves.last, saves).text : '';
-    const now = { label: savesBusy ? 'Working…' : 'Back up now', icon: 'save', only: S.AutoBackup !== 'off', id: 'st-backup', disabled: busy, title: run ? 'Not while the game runs: it writes its saves.' : 'Back up now',
+    const now = { label: savesBusy ? 'Working…' : 'Back up now', icon: 'save', only: S.AutoBackup !== 'off', id: 'st-backup', disabled: busy, title: run || gameOpenElsewhere ? 'Not while the game runs: it writes its saves.' : 'Back up now',
       onclick: () => { savesBusy = true; render(); post(`savesBackup\n${sv.data}\n${sv.title}`); } };
     const said = saves.said && saves.said.text ? saves.said.text : '';
     if (S.AutoBackup === 'off') add({ id: 'backup', name: 'Saves backup', level: 'note', state: 'Off', info: said || tr('No backup before a start.') + (lastB ? ' ' + tr('Last one:') + ' ' + lastB : ''), acts: [now] });
@@ -1487,14 +1559,13 @@ function chevStatus(open) {
 // ---------------------------------------------------------------------------------------------
 // What's new, on Home once after an update (until the next game ends or Hide): the newest version of
 // this copy's CHANGELOG.md, when it is not the one seen last.
-let newsSeen = null;
-try { newsSeen = localStorage.getItem('hle-news-seen'); } catch (e) { newsSeen = null; }
+let newsSeen = store.getItem('hle-news-seen');
 function newsHead() { const cl = init && Array.isArray(init.changelog) ? init.changelog : []; return cl.length ? cl[0] : null; }
 function newsSeenNow() {
   const v = newsHead();
   if (!v) return;
   newsSeen = v.head;
-  try { localStorage.setItem('hle-news-seen', v.head); } catch (e) { /* this window only */ }
+  store.setItem('hle-news-seen', v.head);
 }
 // A CHANGELOG.md heading, "2026-12-11 Less processor work", as [date, name].
 function splitHead(head) {
@@ -1602,16 +1673,16 @@ function getThing(what) {
 
 // The four choices changed most, on Home; the others on their tabs.
 const QUICK_DEFAULT = ['Output', 'FrameRate', 'Fsr', 'Controls'];
-// The choices Home may show, and which four it shows (picked with Edit, kept in this window's storage).
+// The choices Home may show, and which four it shows (picked with Edit, kept by this window).
 const QUICK_CAN = ['Output', 'FrameRate', 'Fsr', 'Console', 'Controls', 'Window', 'Hdr', 'FrameGen', 'AntiLag', 'Counter', 'GameLanguage', 'Exposure', 'SkipMovies', 'TextureDetail'];
 let quickKeys = QUICK_DEFAULT;
-try { const q = JSON.parse(localStorage.getItem('hle-quick') || 'null'); if (Array.isArray(q) && q.length && q.every(k => QUICK_CAN.includes(k))) quickKeys = q.slice(0, 6); } catch (e) { quickKeys = QUICK_DEFAULT; }
+try { const q = JSON.parse(store.getItem('hle-quick') || 'null'); if (Array.isArray(q) && q.length && q.every(k => QUICK_CAN.includes(k))) quickKeys = q.slice(0, 6); } catch (e) { quickKeys = QUICK_DEFAULT; }
 let quickEdit = false;
 let QUICK = quickKeys.map(k => [nameOf(k), k]);
 function setQuick(keys) {
   quickKeys = keys.slice(0, 6);
   QUICK = quickKeys.map(k => [nameOf(k), k]);
-  try { localStorage.setItem('hle-quick', JSON.stringify(quickKeys)); } catch (e) { /* this window only */ }
+  store.setItem('hle-quick', JSON.stringify(quickKeys));
   render();
 }
 // ---------------------------------------------------------------------------------------------
@@ -1639,14 +1710,13 @@ const L = (en, it) => (LANG === 'it' ? it : en);
 function presetName(k) { return PRESET_NAMES[k] || nameOf(k); }
 
 let locks = new Set();
-try { locks = new Set(JSON.parse(localStorage.getItem('hle-locks') || '[]')); } catch (e) { locks = new Set(); }
+try { locks = new Set(JSON.parse(store.getItem('hle-locks') || '[]')); } catch (e) { locks = new Set(); }
 function setLock(k, on) {
   if (on) locks.add(k); else locks.delete(k);
-  try { localStorage.setItem('hle-locks', JSON.stringify([...locks])); } catch (e) { /* this window only */ }
+  store.setItem('hle-locks', JSON.stringify([...locks]));
   render();
 }
-let presetPicked = '';
-try { presetPicked = localStorage.getItem('hle-preset') || ''; } catch (e) { presetPicked = ''; }
+let presetPicked = store.getItem('hle-preset') || '';
 
 // What preset `id` sets on this PC.
 function presetValues(id) {
@@ -1664,7 +1734,7 @@ function presetValues(id) {
     // World detail High from 14 GB (the engine's own Automatic), on a 12 GB card in Quality only.
     Console: g === 'high' || (g === 'mid' && i === 2 && mb >= 11.5 * 1024) ? 'series-x' : 'series-s',
     TextureDetail: !mb || mb >= 9.5 * 1024 ? 'full' : mb >= 7 * 1024 ? '1' : '2',
-    FrameRate: by({ low: ['40', 'title', 'title'], mid: ['60', '40', 'title'], high: ['60', '60', '60'] }, both),
+    FrameRate: by({ low: ['60', 'title', 'title'], mid: ['60', '60', 'title'], high: ['60', '60', '60'] }, both),
     // A tester's RTX 3060 made about 20 fps of its own with DLSS and 2x, and it looked right (2026-12-16).
     FrameGen: i === 0 && both !== 'high' ? '2x' : 'off',
     'pic:crowd_density': crowd, 'pic:traffic_density': crowd,
@@ -1705,9 +1775,12 @@ function presetDiff(id) {
   }
   return out;
 }
-// The preset chosen: the one picked last, or the one the settings are at.
+// What a setting comes to: Automatic as what it is on this PC.
+function presetReal(k) { const v = presetNow(k); return v === 'auto' ? twinOf(k) || v : v; }
+// The preset chosen: the one picked last while its settings are still in place (Best for this PC goes on
+// from match to match), or the one the settings are at.
 function presetOn() {
-  if (presetPicked && has(PRESET_WORDS, presetPicked)) return presetPicked;
+  if (presetPicked && has(PRESET_WORDS, presetPicked) && (presetBusy || presetPicked === 'best' || !presetDiff(presetPicked).length)) return presetPicked;
   return ['balanced', 'performance', 'quality'].find(id => !presetDiff(id).length) || '';
 }
 
@@ -1743,7 +1816,7 @@ function pickPreset(id) {
   post('by\npreset');
   const before = presetPicked;
   presetPicked = id;
-  try { localStorage.setItem('hle-preset', id); } catch (e) { /* this window only */ }
+  store.setItem('hle-preset', id);
   const list = presetDiff(id);
   presetPrev = list.length ? { id: before, back: list.map(c => ({ k: c.k, to: c.from })) } : null;
   presetApply(list, () => { presetSay = { level: 'ok', text: list.length ? L(`Done ✓ checked: ${list.length} settings set.`, `Fatto ✓ controllato: ${list.length} impostazioni messe.`) : '' }; });
@@ -1754,7 +1827,7 @@ function presetUndo() {
   post('by\npreset');
   presetPrev = null;
   presetPicked = p.id || '';
-  try { if (p.id) localStorage.setItem('hle-preset', p.id); else localStorage.removeItem('hle-preset'); } catch (e) { /* this window only */ }
+  if (p.id) store.setItem('hle-preset', p.id); else store.removeItem('hle-preset');
   presetApply(p.back, () => { presetSay = { level: 'ok', text: L('Undone ✓: the settings are as before.', 'Annullato ✓: le impostazioni sono come prima.') }; });
 }
 
@@ -1787,7 +1860,7 @@ function proposals() {
   const band = proposalBands();
   const target = band.target;
   const out = [];
-  const step = (k, list, d) => { const i = list.findIndex(x => sameValue(x, presetNow(k))); return i >= 0 && list[i + d] !== undefined ? list[i + d] : null; };
+  const step = (k, list, d) => { const i = list.findIndex(x => sameValue(x, presetReal(k))); return i >= 0 && list[i + d] !== undefined ? list[i + d] : null; };
   const add = (k, to, why) => { if (out.length < 2 && to != null && !locks.has(k) && presetNow(k) !== '' && !sameValue(to, presetNow(k))) out.push({ k, from: presetNow(k), to, why }); };
   const f = Math.round(fps), b = Math.round(busy);
   const short = fps < band.shortAt;
@@ -1795,7 +1868,7 @@ function proposals() {
     // The card holds the frame rate: a smaller render size first, then World detail, then the distance.
     add('Fsr', step('Fsr', FSR_STEPS, -1), L(`The card was ${b}% busy and the game made ${f} fps against ${target}: a smaller render size gives the frames back.`,
       `La scheda era occupata al ${b} % e il gioco faceva ${f} fps contro ${target}: una risoluzione interna più bassa restituisce fps.`));
-    if (!out.length && presetNow('Console') === 'series-x') add('Console', 'series-s', L(`The card was ${b}% busy at ${f} fps: Lower world detail is the largest saving.`,
+    if (!out.length && consoleNext() === 'series-x') add('Console', 'series-s', L(`The card was ${b}% busy at ${f} fps: Lower world detail is the largest saving.`,
       `La scheda era occupata al ${b} % a ${f} fps: il dettaglio del mondo ridotto è il risparmio più grande.`));
     if (!out.length) add('distance', step('distance', DIST_STEPS, -1), L(`The card was ${b}% busy at ${f} fps: detail fades in a little closer.`,
       `La scheda era occupata al ${b} % a ${f} fps: il dettaglio compare un po' più vicino.`));
@@ -1803,7 +1876,7 @@ function proposals() {
     // (a tester's RTX 3060 made about 20 fps of its own with 2x, and it looked right).
     const tiers = (init && init.pc && init.pc.tiers) || {};
     if (!out.length && tiers.gpu !== 'high' && S.FrameGen === 'off' && fps >= 20) add('FrameGen', '2x', L(`Nothing more to lower and ${f} fps of the game's own: frame generation 2x shows twice as many, and from 20 fps it looks right.`,
-      `Niente più da abbassare e ${f} fps propri del gioco: la generazione di fotogrammi 2x ne mostra il doppio, e da 20 fps si vede bene.`));
+      `Niente più da abbassare e ${f} fps propri del gioco: il frame generation 2x ne mostra il doppio, e da 20 fps si vede bene.`));
   } else if (short && busy < band.idleUnder) {
     // The processor holds it: fewer people and cars are less of its work.
     add('pic:crowd_density', step('pic:crowd_density', CROWD_STEPS, -1), L(`${f} fps against ${target} with the card only ${b}% busy: the processor is the limit, and fewer people are less of its work.`,
@@ -1817,7 +1890,7 @@ function proposals() {
       `Al limite (${f} fps) con la scheda occupata al ${b} %: c'è spazio per un'immagine più definita.`));
     // Room left and memory enough on the card (as the presets: 14 GB, or 12 in Quality): more detail.
     const mb = init && init.pc ? Number(init.pc.cardMB) || 0 : 0;
-    if (!out.length && presetNow('Console') === 'series-s' && mb >= 11.5 * 1024) add('Console', 'series-x', L(`At the cap with the card ${b}% busy and ${Math.round(mb / 1024)} GB on it: High world detail fits.`,
+    if (!out.length && consoleNext() === 'series-s' && mb >= 11.5 * 1024) add('Console', 'series-x', L(`At the cap with the card ${b}% busy and ${Math.round(mb / 1024)} GB on it: High world detail fits.`,
       `Al limite con la scheda occupata al ${b} % e ${Math.round(mb / 1024)} GB di memoria: il dettaglio del mondo alto ci sta.`));
     if (!out.length) add('distance', step('distance', DIST_STEPS, +1), L(`At the cap with the card ${b}% busy: detail can reach further out.`,
       `Al limite con la scheda occupata al ${b} %: il dettaglio può arrivare più lontano.`));
@@ -1826,12 +1899,11 @@ function proposals() {
 }
 // A game measured on this PC (two minutes or more in play): until there is one, Home says the first
 // start may not run at its best and that the launcher works the settings out when it closes.
-let measuredOnce = false;
-try { measuredOnce = localStorage.getItem('hle-measured') === '1'; } catch (e) { measuredOnce = false; }
+let measuredOnce = store.getItem('hle-measured') === '1';
 function reportMeasured(r) { return !!(r && r.fpsMean != null && Number(r.playS) >= 120); }
 function markMeasured() {
   measuredOnce = true;
-  try { localStorage.setItem('hle-measured', '1'); } catch (e) { /* this window only */ }
+  store.setItem('hle-measured', '1');
 }
 // A game just closed: what it measured is worked out at once, and new proposals are opened on Home.
 function afterGame() {
@@ -1844,14 +1916,14 @@ function afterGame() {
   else if (first) presetSay = { level: 'ok', text: L('First game measured: the settings fit this PC, nothing to change.', 'Prima partita misurata: le impostazioni vanno bene per questo PC, niente da cambiare.') };
 }
 let propOpen = false;
-let propSeen = '';
-try { propSeen = localStorage.getItem('hle-proposals-seen') || ''; } catch (e) { propSeen = ''; }
+let propSeen = store.getItem('hle-proposals-seen') || '';
 let propDone = null;
-try { propDone = JSON.parse(localStorage.getItem('hle-proposals-done') || 'null'); } catch (e) { propDone = null; }
+try { propDone = JSON.parse(store.getItem('hle-proposals-done') || 'null'); } catch (e) { propDone = null; }
+if (!propDone || !Array.isArray(propDone.changes) || !propDone.changes.every(c => c && typeof c.k === 'string')) propDone = null;
 function propKey() { return last && last.log ? String(last.log) : ''; }
 function propPutAway() {
   propSeen = propKey(); propOpen = false;
-  try { localStorage.setItem('hle-proposals-seen', propSeen); } catch (e) { /* this window only */ }
+  store.setItem('hle-proposals-seen', propSeen);
   render();
 }
 function propApply(list) {
@@ -1859,18 +1931,20 @@ function propApply(list) {
   const r = last && last.report;
   presetApply(list.map(c => ({ k: c.k, to: c.to })), () => {
     propDone = { log: propKey(), fps: r ? r.fpsMean : null, changes: list.map(c => ({ k: c.k, from: c.from, to: c.to })) };
-    try { localStorage.setItem('hle-proposals-done', JSON.stringify(propDone)); } catch (e) { /* this window only */ }
+    store.setItem('hle-proposals-done', JSON.stringify(propDone));
     propSeen = propKey();
-    try { localStorage.setItem('hle-proposals-seen', propSeen); } catch (e) { /* this window only */ }
+    store.setItem('hle-proposals-seen', propSeen);
     presetSay = { level: 'ok', text: L('Done ✓ checked. The next game says whether it went better; Undo stays here.', 'Fatto ✓ controllato. La prossima partita dice se va meglio; "Annulla" resta qui.') };
   });
 }
+// (What was changed by hand since stays as it is.)
+const propStands = () => (propDone ? propDone.changes.filter(c => sameValue(presetNow(c.k), c.to)) : []);
 function propUndo() {
-  if (!propDone) return;
-  const back = propDone.changes.map(c => ({ k: c.k, to: c.from }));
+  const back = propStands().map(c => ({ k: c.k, to: c.from }));
+  if (!back.length) return;
   presetApply(back, () => { presetSay = { level: 'ok', text: L('Undone ✓: the settings are as before.', 'Annullato ✓: le impostazioni sono come prima.') }; });
   propDone = null;
-  try { localStorage.removeItem('hle-proposals-done'); } catch (e) { /* this window only */ }
+  store.removeItem('hle-proposals-done');
 }
 function propShown(c) {
   const v = x => (has(SPEC.options, c.k) ? presetShown(c.k, x) : x);
@@ -1913,7 +1987,7 @@ function presetBlock() {
     sayText = L(`Since the last change: ${Math.round(r.fpsMean)} fps in play (before: ${Math.round(propDone.fps)}).`, `Dopo l'ultimo cambio: ${Math.round(r.fpsMean)} fps in gioco (prima: ${Math.round(propDone.fps)}).`);
   const say = sayText ? h('div', { class: 'note', style: 'color:var(--ok);display:flex;gap:10px;align-items:center' }, sayText,
     presetPrev && !busy && !run ? h('button', { class: 'more', id: 'preset-undo', style: 'margin-left:0', onclick: presetUndo }, 'Undo')
-      : propDone && !busy && !run ? h('button', { class: 'more', id: 'proposals-undo', style: 'margin-left:0', onclick: propUndo }, 'Undo') : null) : null;
+      : propStands().length && !busy && !run ? h('button', { class: 'more', id: 'proposals-undo', style: 'margin-left:0', onclick: propUndo }, 'Undo') : null) : null;
   const first = measuredOnce ? null : h('div', { class: 'firstnote', id: 'first-start' }, icon('bulb'),
     h('span', null, 'First start on this PC: the game prepares its shaders and the launcher has measured nothing yet, so it may not run at its best. When you close the game, the launcher works out the best settings from how it went.'));
   return [h('div', { style: 'display:flex;align-items:center;gap:8px' }, h('span', { class: 'lbl', style: 'flex:1' }, 'How do you want to play'), pill), row, first, panel, say];
@@ -1934,7 +2008,7 @@ function rowShown(k) {
   if (!cardFits(cardOf(rowId(k)))) return false;
   if (['f', 'x'].includes(levelOf(rowId(k))) && !rowChanged(k)) return false;
   if (k === 'HdrMaxNits' || k === 'HdrPaperWhite') return S.Hdr === 'on';
-  if (k === 'HudScale' || k === 'HudPlacement') return /^(3440|5120)x/.test(S.Output);
+  if (k === 'HudScale' || k === 'HudPlacement') return /^(3440|5120)x/.test(outputSize());
   if (k === '#nvheap') return !!(nvHeap && nvHeap.nvidia);
   if (k === 'Dlss' || k === '#dlss') return nvidiaCard();
   if (k === '#place') return !!(init && init.repo && !init.setup);
@@ -1942,11 +2016,19 @@ function rowShown(k) {
   return true;
 }
 
-// The choices of a tab set away from their first (recommended) option (the window's language is not one).
-function changedOn(p, skip) {
+// The size the game is asked to show: the screen's own for Match this screen ('' when it is not known).
+function outputSize() {
+  if (S.Output !== 'screen') return S.Output;
+  const o = offered('Output').find(x => x[0] === 'screen'), m = o && /(\d+)x(\d+)/.exec(o[1]);
+  return m ? m[1] + 'x' + m[2] : '';
+}
+
+// The choices of a tab set away from their first (recommended) option (the window's language is not one);
+// `all`: the ones on rows that do not show here too.
+function changedOn(p, skip, all) {
   const out = [];
   for (const [, keys] of TABS[p].groups || []) {
-    for (const k of keys) if (has(SPEC.options, k) && k !== 'LauncherLanguage' && rowShown(k) && !(skip || []).includes(k) && offered(k)[0] && S[k] !== offered(k)[0][0]) out.push(k);
+    for (const k of keys) if (has(SPEC.options, k) && k !== 'LauncherLanguage' && (all || rowShown(k)) && !(skip || []).includes(k) && offered(k)[0] && S[k] !== offered(k)[0][0]) out.push(k);
   }
   return out;
 }
@@ -2008,12 +2090,20 @@ function clock(t) {
 // Why Start waits a moment: what changes what a start reads.
 function busyWhy() {
   if (updRun) return updRun.engine ? 'The engine is being made: Play when it ends.' : 'An update is running: Play when it ends (Update tab).';
-  if (planBusy) return 'Counting the shaders in the cache first (a moment).';
-  if (ffxGet && ffxGet.busy) return "Getting AMD's DLLs: " + (ffxGet.text || '…');
-  if (dlssGet && dlssGet.busy) return "Getting NVIDIA's DLSS: " + (dlssGet.text || '…');
-  if (anyGetting()) return 'Getting: ' + (Object.values(got).find(g => g && g.busy).text || '…');
+  return jobWhy();
+}
+// A download or a clean-up under way, in words ('' none): an update waits for it too.
+function jobWhy() {
+  const said = t => tr(t || '…');
+  if (ffxGet && ffxGet.busy) return L("Getting AMD's DLLs: ", 'Scarico le DLL di AMD: ') + said(ffxGet.text);
+  if (dlssGet && dlssGet.busy) return L("Getting NVIDIA's DLSS: ", 'Scarico il DLSS di NVIDIA: ') + said(dlssGet.text);
+  if (anyGetting()) return L('Getting: ', 'Scarico: ') + said(Object.values(got).find(g => g && g.busy).text);
   if (emptying) return 'Emptying the caches…';
   return '';
+}
+// Why an update cannot begin now ('' it can).
+function updateWhy() {
+  return run || gameOpenElsewhere || (upd && upd.running) ? 'Close the game first.' : jobWhy() || (memSet && memSet.busy ? 'The page file is being set.' : '');
 }
 
 // The desktop shortcut: Make it while it is not there; once it is, the button is off and says so.
@@ -2076,7 +2166,7 @@ function reportView(r) {
     more));
   if (reportOpen) {
     const said = [['To the menu', r.menu], ['Average', r.fps], ['Lowest 5 s', r.low], ['Stutters', r.stutter]]
-      .filter(([, t]) => n(t) == null || /\(/.test(String(t))).map(([l, t]) => l + ': ' + t);
+      .filter(([, t]) => n(t) == null || /\(/.test(String(t))).map(([l, t]) => tr(l) + ': ' + (tr(t) || '–'));
     const full = h('div', { class: 'rfull' });
     if (said.length) full.append(h('div', { class: 'note' }, ...said.map(t => h('div', null, t))));
     full.append(h('div', { class: 'note' }, (r.low1 != null ? 'Stutters in play: ' : 'Stutters in play (worst 99th percentile / longest frame): ') + (r.stutter || '–')));
@@ -2136,15 +2226,19 @@ function startClick() {
   // An NVIDIA card without NVIDIA's DLSS: offered once in this window, before AMD's files.
   if (d && d.nvidia && !d.path && S.Dlss !== 'off' && S.Fsr !== 'off' && S.FrameGen === 'off' && !dlssOffered) {
     dlssOffered = true;
-    ask(`NVIDIA's DLSS is not installed. On this NVIDIA card it gives a sharper picture than AMD FSR at the same size, so the game can draw at a lower resolution for more fps. `
+    ask(L(`NVIDIA's DLSS is not installed. On this NVIDIA card it gives a sharper picture than AMD FSR at the same size, so the game can draw at a lower resolution for more fps. `
       + `Get it now from NVIDIA's own DLSS SDK on GitHub (v${d.version}, about ${d.mb} MB)? It is checked against the bytes NVIDIA published and NVIDIA's signature; NVIDIA's license comes with it. Not now: the game starts as it is.`,
+    `NVIDIA DLSS non è installato. Su questa scheda NVIDIA dà un'immagine più nitida di AMD FSR alla stessa misura, quindi il gioco può disegnare a una risoluzione più bassa e fare più fps. `
+      + `Scaricarlo ora dal DLSS SDK ufficiale di NVIDIA su GitHub (v${d.version}, circa ${d.mb} MB)? Viene controllato con i byte pubblicati da NVIDIA e con la sua firma; la licenza di NVIDIA arriva insieme. Non ora: il gioco parte così com'è.`),
     "Get NVIDIA's DLSS", 'Not now', () => getDlss(true), startClick);
     return;
   }
   const f = facts && facts.ffx;
   if (facts && ((S.Fsr !== 'off' && S.Fsr !== 'auto') || S.FrameGen !== 'off') && !(f && f.path) && !dlssUsed()) {
-    ask(`FSR needs AMD's FidelityFX DLLs for PC, and none were found on this PC. Get them now from AMD's own FidelityFX SDK repository on GitHub (v2.4.0, about ${facts.ffxMB} MB)? `
-      + "Each file is checked against the bytes AMD published and AMD's signature; AMD's license comes with them. Not now: the title starts with its own upscaler.",
+    ask(L(`FSR needs AMD's FidelityFX DLLs for PC, and none were found on this PC. Get them now from AMD's own FidelityFX SDK repository on GitHub (v2.4.0, about ${facts.ffxMB} MB)? `
+      + "Each file is checked against the bytes AMD published and AMD's signature; AMD's license comes with them. Not now: the game starts with its own upscaler.",
+    `FSR ha bisogno delle DLL FidelityFX di AMD per PC, e su questo PC non ce ne sono. Scaricarle ora dal FidelityFX SDK ufficiale di AMD su GitHub (v2.4.0, circa ${facts.ffxMB} MB)? `
+      + "Ogni file viene controllato con i byte pubblicati da AMD e con la sua firma; la licenza di AMD arriva insieme. Non ora: il gioco parte col suo upscaler."),
     'Get them', 'Not now', () => getFfx(true), beginStart);
     return;
   }
@@ -2165,7 +2259,7 @@ function beginStart() {
 let lookSince = Date.now();
 function lookingText() {
   const t = Math.floor((Date.now() - lookSince) / 1000);
-  return `Searching this PC: Xbox app folders, Steam libraries, Desktop, Documents, Downloads, every drive… ${t} s`;
+  return L(`Searching this PC: the store's folders, Steam libraries, Desktop, Documents, Downloads, every drive… ${t} s`, `Cerco in questo PC: cartelle dello store, librerie di Steam, Desktop, Documenti, Download, tutti i dischi… ${t} s`);
 }
 setInterval(() => { const el = document.getElementById('game-elapsed'); if (el) el.textContent = lookingText(); }, 500);
 
@@ -2205,14 +2299,14 @@ function talkingBar() {
   const st = (updRun && updRun.state) || {};
   const pct = st.total > 0 ? Math.min(100, Math.round(100 * st.done / st.total)) : -1;
   const overall = st.steps ? Math.round(100 * (Math.max(0, (st.step || 1) - 1) + (pct >= 0 && st.step >= 2 && st.step <= 4 ? pct / 100 : 0)) / st.steps) : 0;
-  const setup = !!(init && init.setup);
+  const setup = !!(init && init.setup), files = st.unit === '' && upd && upd.mode === 'release';
   const words = !st.title ? (setup ? 'Starting the install…' : updRun && updRun.engine ? 'Starting…' : 'Starting the update…')
-    : st.unit === 'MB' && pct >= 0 ? `${st.title}: ${pct} % (${st.done} of ${st.total} MB)`
-    : st.step >= 2 && st.step <= 4 && pct >= 0 ? `${st.title}: ${pct} % (${st.done} of about ${st.total} ${st.unit === '' && upd && upd.mode === 'release' ? 'files' : 'parts'})`
-    : st.title + '…';
-  const now = st.line && /^built /.test(st.line) ? st.line.replace(/^built /, 'Built ') : st.line && /^Downloaded /.test(st.line) ? st.line : '';
+    : st.unit === 'MB' && pct >= 0 ? L(`${st.title}: ${pct} % (${st.done} of ${st.total} MB)`, `${tr(st.title)}: ${pct} % (${st.done} di ${st.total} MB)`)
+    : st.step >= 2 && st.step <= 4 && pct >= 0 ? L(`${st.title}: ${pct} % (${st.done} of about ${st.total} ${files ? 'files' : 'parts'})`, `${tr(st.title)}: ${pct} % (${st.done} di circa ${st.total} ${files ? 'file' : 'parti'})`)
+    : tr(st.title) + '…';
+  const now = st.line && /^built /.test(st.line) ? st.line.replace(/^built /, L('Built ', 'Fatto ')) : st.line && /^Downloaded /.test(st.line) ? st.line : '';
   return h('div', { class: 'talking', role: 'progressbar', 'aria-valuenow': overall }, slice(52, st.title ? overall : null),
-    h('div', { class: 'talk' }, h('span', { class: 'l' }, words), st.steps ? h('span', { style: 'flex:none;color:var(--mute)' }, `step ${st.step} of ${st.steps}`) : null),
+    h('div', { class: 'talk' }, h('span', { class: 'l' }, words), st.steps ? h('span', { style: 'flex:none;color:var(--mute)' }, L(`step ${st.step} of ${st.steps}`, `passo ${st.step} di ${st.steps}`)) : null),
     h('div', { class: 'note', style: 'white-space:nowrap;overflow:hidden;text-overflow:ellipsis' }, now || (setup ? 'Checked before anything is put in place.' : 'The game cannot be started until it ends.')));
 }
 
@@ -2228,7 +2322,7 @@ function renderUpdates() {
   const stateColor = !u ? 'var(--mute2)' : u.state === 'current' || u.state === 'ahead' ? 'var(--ok)' : updateAvailable() ? 'var(--accent)'
     : u.state === 'diverged' ? 'var(--mute2)' : 'var(--warn)';
   const busy = !!updRun;
-  const blockedBy = run ? 'Close the game first.' : u && u.running ? 'The game (hle.exe) is running: close it first.' : u && u.dirty ? 'Files in this folder were changed by hand.' : '';
+  const blockedBy = updateWhy() || (u && u.dirty ? 'Files in this folder were changed by hand.' : '');
   const left = h('div', { class: 'card pane' },
     h('h2', { class: 'disp' }, 'This version'),
     u && u.mode === 'release' ? h('div', { class: 'facts' },
@@ -2242,11 +2336,12 @@ function renderUpdates() {
     h('div', { class: 'say', id: 'update-state', style: 'font-size:13px;line-height:18px;color:' + stateColor },
       updChecking ? 'Checking for updates…' : updError ? updError : u ? u.text : 'Not checked yet.'),
     h('div', { class: 'btnrow' },
-      h('button', { class: 'primary', id: 'update-now', disabled: !u || !u.canUpdate || busy || !!run, title: blockedBy || null, onclick: askUpdate },
+      h('button', { class: careSkipped() ? 'ghost' : 'primary', id: 'update-now', disabled: !u || !u.canUpdate || busy || !!blockedBy, title: blockedBy || null, onclick: askUpdate },
         busy ? 'Updating…' : u && u.state === 'rebuild' ? 'Build now' : 'Update now'),
+      careSkipButton(u, busy),
       h('button', { class: 'ghost', id: 'update-check', disabled: updChecking || busy, onclick: checkUpdates }, updChecking ? 'Checking…' : 'Check again'),
       blockedBy && updateAvailable() ? h('span', { class: 'say', style: 'color:var(--warn)' }, blockedBy) : null),
-    progressPane(),
+    progressPane(), careBackLine(busy),
     h('div', { class: 'note' }, 'Update gets the new version, builds it and restarts this window. Your choices, saves and caches stay; if a step fails, this version stays.'));
   const needs = u && Array.isArray(u.needs) ? u.needs : [];
   const right = h('div', { class: 'card pane' },
@@ -2264,6 +2359,9 @@ function renderUpdates() {
 // Every version, newest first: the ones the update brings (to install), then this copy's CHANGELOG.md
 // (installed), its first one yours. One open at a time on a click; the newest open at first. The ten
 // newest installed ones, the others on a click.
+// The notes are written for GitHub: its **bold** and `code` are drawn, not shown as marks.
+const noteParts = t => String(t).split(/(\*\*[^*]+\*\*|`[^`]+`)/).filter(Boolean).map(p => /^\*\*.+\*\*$/.test(p) ? h('b', null, p.slice(2, -2)) : /^`.+`$/.test(p) ? h('code', null, p.slice(1, -1)) : p);
+const notePlain = t => String(t || '').replace(/\*\*([^*]+)\*\*|`([^`]+)`/g, '$1$2');
 let verOpen = null;       // the heading open ('' none); null: the newest
 let verAll = false;
 function versionsCard(u) {
@@ -2280,9 +2378,9 @@ function versionsCard(u) {
     return h('div', { class: 'vrow' + (open ? ' open' : '') + (kind === 'new' ? ' new' : i === 0 ? ' mine' : '') },
       h('button', { id, 'aria-expanded': String(open), onclick: () => { verOpen = open ? '' : v.head; render(); } },
         chevIconPlain(), h('span', { class: 'vn' }, name),
-        h('span', { class: 'vs' }, open ? '' : (v.items && v.items[0]) || ''),
+        h('span', { class: 'vs' }, open ? '' : notePlain(v.items && v.items[0])),
         kind === 'mine' && i === 0 ? h('span', { class: 'vd', style: 'color:var(--ok);font-weight:600' }, 'your version') : h('span', { class: 'vd' }, date)),
-      open ? h('ul', { class: 'selectable' }, (v.items || []).map(t => h('li', null, t))) : null);
+      open ? h('ul', { class: 'selectable' }, (v.items || []).map(t => h('li', null, noteParts(t)))) : null);
   };
   const shownMine = verAll ? mine : mine.slice(0, 10);
   return h('div', { class: 'card pane', id: 'versions' },
@@ -2291,7 +2389,7 @@ function versionsCard(u) {
       h('div', null, fresh.map((v, i) => row(v, 'new', i)))] : null,
     commits.length ? [h('div', { class: 'vgroup', style: 'color:var(--accent)' }, 'To install'),
       h('div', { class: 'changes selectable', style: 'height:auto;max-height:180px' }, commits.map(c => h('div', null, h('span', { style: 'color:var(--mute)' }, c.date + '  '), c.title)),
-        u.count > commits.length ? h('div', { class: 'note' }, `…and ${u.count - commits.length} more.`) : null)] : null,
+        u.count > commits.length ? h('div', { class: 'note' }, L(`…and ${u.count - commits.length} more.`, `…e altre ${u.count - commits.length}.`)) : null)] : null,
     mine.length ? [h('div', { class: 'vgroup', style: 'color:var(--mute)' }, 'Installed'),
       h('div', null, shownMine.map((v, i) => row(v, 'mine', i))),
       mine.length > 10 ? h('div', null, h('button', { class: 'ghost small', id: 'ver-all', 'aria-expanded': String(verAll), onclick: () => { verAll = !verAll; render(); } },
@@ -2314,8 +2412,10 @@ function progressPane() {
 function askUpdate() {
   const u = upd;
   if (!u || !u.canUpdate || careAskUpdate(u)) return;
-  const what = u.state === 'rebuild' ? 'Build this launcher and the engine again from the files that are here' : `Download ${u.count} change${u.count === 1 ? '' : 's'} from ${u.source} and build them`;
-  ask(`${what}? It takes a few minutes (longer the first time) and the game cannot be started meanwhile. If any step fails, the version you have now stays. The launcher restarts when it is done.`,
+  const what = u.state === 'rebuild' ? L('Build this launcher and the engine again from the files that are here', 'Compilare di nuovo questo launcher e il motore dai file che ci sono qui')
+    : L(`Download ${u.count} change${u.count === 1 ? '' : 's'} from ${u.source} and build them`, `Scaricare ${u.count} novità da ${u.source} e compilarle`);
+  ask(L(`${what}? It takes a few minutes (longer the first time) and the game cannot be started meanwhile. If any step fails, the version you have now stays. The launcher restarts when it is done.`,
+    `${what}? Ci vuole qualche minuto (di più la prima volta) e intanto il gioco non si può avviare. Se un passo non riesce, resta la versione che hai ora. Alla fine il launcher si riapre.`),
     u.state === 'rebuild' ? 'Build now' : 'Update now', 'Not now', careUpdateGo);
 }
 
@@ -2353,7 +2453,8 @@ function renderSetup() {
       fact('Its SHA-256', f ? f.selfSha256 : '-')),
     h('div', { class: 'note' }, 'Compare both SHA-256 with SHA256SUMS.txt on the release page (PowerShell: Get-FileHash <file>). '
       + 'The program has no paid signature, so Windows may say the publisher is unknown.'),
-    setupError || (f && !f.ok) ? h('div', { class: 'say', style: 'color:var(--bad)' }, setupError || f.text) : null);
+    setupError || (f && !f.ok) ? h('div', { style: 'display:flex;gap:10px;align-items:center' }, h('div', { class: 'say', style: 'flex:1;color:var(--bad)' }, setupError || f.text),
+      h('button', { class: 'ghost small', id: 'setup-again', disabled: busy, onclick: () => { setupFacts = null; setupError = ''; render(); post('setupFacts'); } }, 'Try again')) : null);
   const action = s.installed
     ? h('button', { class: 'primary', id: 'setup-open', onclick: () => post('setupOpen') }, 'Open the launcher')
     : h('button', { class: 'primary', id: 'setup-install', disabled: busy || done || !f || !f.ok, onclick: () => { updDone = null; updRun = { state: null, lines: [] }; render(); post('setupInstall'); } },
@@ -2365,7 +2466,7 @@ function renderSetup() {
     : h('div', { style: 'display:flex;align-items:center;gap:10px;min-width:0' },
       icon('files', 'width:16px;height:16px;opacity:.7;flex:none'),
       h('div', { style: 'flex:1;min-width:0;display:flex;flex-direction:column' },
-        h('span', { class: 'note' }, s.installed ? 'A copy is already in:' : 'Installs into' + (s.picked ? ' the folder you picked:' : ', for this Windows user:')),
+        h('span', { class: 'note' }, s.installed ? 'A copy is already in:' : s.picked ? 'Installs into the folder you picked:' : 'Installs into, for this Windows user:'),
         h('span', { class: 'selectable', style: 'font-size:13px;color:var(--text);overflow-wrap:anywhere' }, s.dir || '')),
       h('button', { class: 'ghost small', id: 'setup-pick', disabled: busy || done, title: 'Pick where to install: a folder Citrone is made inside it',
         onclick: () => post('setupPick') }, 'Change folder…'),
@@ -2433,10 +2534,18 @@ function renderTab(p) {
   if (p === 'settings' && !q) groups.unshift(testerBanner());
   if (!groups.length) groups.push(h('div', { class: 'note none' }, q ? 'No setting on this tab matches that.' : 'Nothing here.'));
   const scroll = h('div', { class: 'scroll', 'data-scroll': 'tab-' + p }, groups);
-  // (Graphics: with the game's own settings that moved there from the Lab, with the game closed.)
-  const moved = p === 'graphics' && lab && !lab.running ? labChanged().filter(labInGraphics) : [];
-  const reset = t.reset ? h('button', { class: 'ghost small', id: 'reset-' + p, disabled: !changedOn(p).length && !moved.length, title: 'Every choice of this tab back to its default',
-    onclick: () => ask(`Put every choice of ${t.title} back to its default?`, 'Reset', 'Not now', () => { for (const k of changedOn(p)) S[k] = offered(k)[0][0]; for (const x of moved) labSet(x.key, 'default'); planWanted = true; changed(); }) },
+  // Its own choices, with the ones on rows that do not show here; and, with the game closed, the game's own
+  // settings on it (crowd, traffic, blur; Graphics: the detail distance and what moved there from the Lab).
+  const mine = changedOn(p, [], true), closed = m => !!m && !m.running && !m.why;
+  const pics = closed(pic) ? t.groups.flatMap(g => g[1]).filter(k => k.startsWith('#pic:') && rowChanged(k)).map(k => k.slice(5)) : [];
+  const moved = p === 'graphics' && closed(lab) ? [...labChanged().filter(labInGraphics).map(x => x.key), ...DIST_KEYS.filter(d => labValue(d) !== 'default')] : [];
+  const reset = t.reset ? h('button', { class: 'ghost small', id: 'reset-' + p, disabled: !mine.length && !moved.length && !pics.length, title: 'Every choice of this tab back to its default',
+    onclick: () => ask(L(`Put every choice of ${t.title} back to its default?`, `Rimettere ogni scelta di ${tr(t.title)} al suo valore predefinito?`), 'Reset', 'Not now', () => {
+      for (const k of mine) S[k] = offered(k)[0][0];
+      for (const k of pics) picSet(k, 'default');
+      for (const k of moved) labSet(k, 'default');
+      if (mine.length) { planWanted = true; changed(); }
+    }) },
     'Reset to defaults') : null;
   if (p === 'diagnostics') {
     // The settings on top; the start's output in a panel at the bottom, open when you want it.
@@ -2481,8 +2590,8 @@ function labRowNode(x) {
       : 'Also in the classic F10 menu style; the last change counts.';
   return h('div', { class: 'row' },
     h('div', { class: 'what' }, h('div', { class: 'name' }, x.label, now !== 'default' ? h('span', { class: 'tag changed' }, 'Changed') : null, adviceTag('game', x.key)),
-      h('div', { class: 'note' }, x.about + ' ' + where),
-      TRIED && TRIED[x.key] ? h('div', { class: 'note' }, h('b', null, 'Tried here:'), ' ', TRIED[x.key]) : null),
+      h('div', { class: 'note' }, x.about, ' ', where),
+      TRIED && TRIED[x.key] ? h('div', { class: 'note' }, h('b', null, 'Tried here:'), ' ', TRIED[x.key]) : null, labRefused([x.key])),
     h('div', { class: 'ctl' }, ctl));
 }
 
@@ -2525,10 +2634,10 @@ const SEC = {
   'This copy': ['home', 'Shortcuts, and uninstalling.'],
 };
 let shut = new Set();
-try { shut = new Set(JSON.parse(localStorage.getItem('hle-shut') || '[]')); } catch (e) { shut = new Set(); }
+try { shut = new Set(JSON.parse(store.getItem('hle-shut') || '[]')); } catch (e) { shut = new Set(); }
 function toggleShut(id) {
   if (shut.has(id)) shut.delete(id); else shut.add(id);
-  try { localStorage.setItem('hle-shut', JSON.stringify([...shut])); } catch (e) { /* kept for this window only */ }
+  store.setItem('hle-shut', JSON.stringify([...shut]));
   render();
 }
 function chevIcon() { const c = icon('chev'); c.classList.add('chev'); return c; }
@@ -2551,7 +2660,7 @@ function secNav(p, names, counts) {
       const id = p + ':' + n;
       if (shut.has(id)) toggleShut(id);
       const el = document.getElementById('sec-' + id.replace(/[^a-z0-9]+/gi, '-'));
-      if (el) el.scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth', block: 'start' });
+      if (el) el.scrollIntoView({ behavior: still() ? 'auto' : 'smooth', block: 'start' });
     } }, tr(n), counts[i] ? h('span', { class: 'n' }, counts[i]) : null)));
 }
 
@@ -2599,7 +2708,7 @@ function what(k, advanced, extraNote) {
   return h('div', { class: 'what' },
     h('div', { class: 'name' }, nameOf(k), advanced ? h('span', { class: 'tag' }, 'Expert') : null,
       WIDE_ONLY.includes(k) ? h('span', { class: 'tag f10' }, 'Ultrawide') : null,
-      has(F10_ROWS, k) ? h('span', { class: 'tag f10', title: F10_WORDS[F10_ROWS[k]] }, 'F10') : null,
+      inF10(k) ? h('span', { class: 'tag f10', title: F10_WORDS }, 'F10') : null,
       handSet ? h('span', { class: 'tag changed' }, 'Set by hand') : null),
     note || longer ? h('div', { class: 'note' }, note,
       longer ? h('button', { class: 'more', id: 'more-' + k, 'aria-expanded': String(isOpen),
@@ -2690,10 +2799,10 @@ function textRow(k, advanced) {
   else if (FOUND[k] && facts && !S[k]) placeholder = 'Found by itself: none found; type the path';
   const check = f ? h('div', { class: 'check' }, h('span', { class: 'dot', style: 'background:' + (LEVEL[f.level] || 'var(--mute)') }),
     h('span', { style: 'color:' + (LEVEL[f.level] || 'var(--mute)') + ';flex:1;min-width:0' },
-      f.from && S[k] === '' ? `${f.text.replace(/\.$/, '')}; ${f.from}.` : f.text)) : null;
+      f.from && S[k] === '' ? `${tr(f.text).replace(/\.$/, '')}; ${tr(f.from)}.` : f.text)) : null;
   const input = h('input', { class: 'textin', id: 'text-' + k, 'aria-label': nameOf(k), placeholder, value: S[k], spellcheck: 'false',
     style: FOUND[k] ? 'flex:1;min-width:0' : null,
-    oninput: e => { S[k] = e.target.value; clearTimeout(saveTimer); saveTimer = setTimeout(flush, 400); },
+    oninput: e => { S[k] = e.target.value; saveOwed = true; clearTimeout(saveTimer); saveTimer = setTimeout(flush, 400); },
     onchange: () => { careChanged(); render(); } });
   // A path: Browse (Windows' own dialog, from where the current one is) and Auto (found by itself).
   const line = !FOUND[k] ? input : h('div', { style: 'display:flex;gap:8px;align-items:center' }, input,
@@ -2763,7 +2872,7 @@ function distanceRow() {
   return h('div', { class: 'row' },
     h('div', { class: 'what' }, h('div', { class: 'name' }, 'Detail distance'),
       h('div', { class: 'note' }, 'How far out objects and grass keep their detail, both together: 0.5 brings it in to half. Less is less work for the card and the processor, and some vehicles and the insides of buildings are brought in from closer too.'),
-      lab.running ? h('div', { class: 'note', style: 'color:var(--warn)' }, 'The game is running: it changes with the game closed.') : null),
+      lab.running ? h('div', { class: 'note', style: 'color:var(--warn)' }, 'The game is running: it changes with the game closed.') : null, labRefused(DIST_KEYS)),
     h('div', { class: 'ctl', style: 'display:flex;gap:8px;align-items:center' }, ctl, lockButton('distance')));
 }
 
@@ -2792,14 +2901,16 @@ function factRow(k) {
   if (k === '#nvheap') {
     if (!nvHeap || !nvHeap.nvidia) return null;
     const cacheNow = nvHeap.error || !nvHeap.cacheWant ? ''
-      : nvCacheMissing() ? " Shader cache: the driver's shared one." : ` Shader cache: its own, ${nvHeap.cacheDir}` + (nvHeap.cacheMb === 4294967295 ? ', no cap.' : nvHeap.cacheMb ? `, at most ${nvHeap.cacheMb} MB.` : '.');
-    const now = nvHeap.error ? { level: 'warn', text: `Not read: ${nvHeap.error}` }
-      : nvHeap.mb == null ? { level: 'warn', text: "Now: the driver's 512 MB (not set)." + cacheNow }
-      : { level: nvHeapLow() ? 'warn' : nvCacheMissing() ? 'note' : 'ok', text: `Now: ${nvHeap.mb} MB.` + cacheNow };
+      : nvCacheMissing() ? L(" Shader cache: the driver's shared one.", ' Cache degli shader: quella comune del driver.')
+        : L(` Shader cache: its own, ${nvHeap.cacheDir}`, ` Cache degli shader: tutta sua, ${nvHeap.cacheDir}`) + (nvHeap.cacheMb === 4294967295 ? L(', no cap.', ', senza limite.') : nvHeap.cacheMb ? L(`, at most ${nvHeap.cacheMb} MB.`, `, al massimo ${nvHeap.cacheMb} MB.`) : '.');
+    const now = nvHeap.error ? { level: 'warn', text: L(`Not read: ${nvHeap.error}`, `Non letta: ${tr(nvHeap.error)}`) }
+      : nvHeap.mb == null ? { level: 'warn', text: tr("Now: the driver's 512 MB (not set).") + cacheNow }
+      : { level: nvHeapLow() ? 'warn' : nvCacheMissing() ? 'note' : 'ok', text: tr(`Now: ${nvHeap.mb} MB.`) + cacheNow };
     return h('div', { class: 'row' },
       h('div', { class: 'what' }, h('div', { class: 'name' }, 'NVIDIA shader memory'),
-        h('div', { class: 'note' }, "NVIDIA's driver keeps 512 MB for the shaders it compiled for a program. This game needs more: with it full the driver stops the game as it enters the world (device removed, 0x887A0005). Set it makes a driver profile for hle.exe only, of the size for this card; Windows asks for an administrator. It applies from the next start."
-          + (nvHeap.cacheWant ? ` The same profile gives the game a shader cache of its own (${nvHeap.cacheWant}, at most ${nvHeap.cacheCap} MB), so other programs' shaders do not push the game's out of the driver's shared one; the first start after compiles them once again. HLE_NV_DXCACHE=0 in More leaves the shared one.` : '')),
+        h('div', { class: 'note' }, "NVIDIA's driver keeps 512 MB for the shaders it compiled for a program. This game needs more: with it full the driver stops the game as it enters the world (device removed, 0x887A0005). Set it makes a driver profile for hle.exe only, of the size for this card; Windows asks for an administrator. It applies from the next start.",
+          nvHeap.cacheWant ? L(` The same profile gives the game a shader cache of its own (${nvHeap.cacheWant}, at most ${nvHeap.cacheCap} MB), so other programs' shaders do not push the game's out of the driver's shared one; the first start after compiles them once again. HLE_NV_DXCACHE=0 in More leaves the shared one.`,
+            ` Lo stesso profilo dà al gioco una cache degli shader tutta sua (${nvHeap.cacheWant}, al massimo ${nvHeap.cacheCap} MB): così gli shader degli altri programmi non spingono fuori quelli del gioco da quella comune del driver. Il primo avvio dopo li compila un'altra volta. HLE_NV_DXCACHE=0 in Altro lascia quella comune.`) : null),
         say(now), say(nvHeapSay)),
       h('div', { style: 'display:flex;gap:8px;flex:none;align-items:center' },
         nvHeap.mb != null && !nvHeap.error ? h('button', { class: 'ghost small', id: 'nvheap-remove', disabled: nvHeapBusy || !!run,
@@ -2817,7 +2928,7 @@ function factRow(k) {
   }
   if (k === '#plan') {
     const isOpen = opened.has(k);
-    const text = planBusy ? 'Counting the pipelines in the cache… ' + (planProg ? num(planProg.files) : '') : plan ? plan.short || 'Not counted.' : 'Not counted yet: it is counted when the window opens and after a start.';
+    const text = planBusy ? L('Counting the pipelines in the cache… ', 'Conto le pipeline nella cache… ') + (planProg ? num(planProg.files) : '') : plan ? plan.short || 'Not counted.' : 'Not counted yet: it is counted when the window opens and after a start.';
     const color = plan && !planBusy ? LEVEL[plan.level] || 'var(--soft)' : 'var(--mute)';
     return h('div', { class: 'row' },
       h('div', { class: 'what' }, h('div', { class: 'name' }, 'In the cache'),
@@ -2833,10 +2944,11 @@ function factRow(k) {
     // Already got (they stay in %LOCALAPPDATA%\hle across updates): said so, and the button only checks them.
     const kept = !!(facts && facts.ffxKept);
     const have = !ffxGet && facts && facts.ffx && facts.ffx.path
-      ? { text: `Already on this PC: ${facts.ffx.path} (${facts.ffx.text})`, level: facts.ffx.level || 'ok' } : null;
+      ? { text: L(`Already on this PC: ${facts.ffx.path} (${facts.ffx.text})`, `Già su questo PC: ${facts.ffx.path} (${tr(facts.ffx.text)})`), level: facts.ffx.level || 'ok' } : null;
     return h('div', { class: 'row' },
       h('div', { class: 'what' }, h('div', { class: 'name' }, "Get AMD's DLLs"),
-        h('div', { class: 'note' }, `From AMD's own FidelityFX SDK (v2.4.0, about ${facts ? facts.ffxMB : '?'} MB), into ${facts ? facts.ffxHome : 'this PC'}: each file checked against the bytes AMD published and AMD's signature, kept only if all are right. It asks first.`),
+        h('div', { class: 'note' }, L(`From AMD's own FidelityFX SDK (v2.4.0, about ${facts ? facts.ffxMB : '?'} MB), into ${facts ? facts.ffxHome : 'this PC'}: each file checked against the bytes AMD published and AMD's signature, kept only if all are right. It asks first.`,
+          `Dal FidelityFX SDK ufficiale di AMD (v2.4.0, circa ${facts ? facts.ffxMB : '?'} MB), in ${facts ? facts.ffxHome : 'questo PC'}: ogni file viene controllato con i byte pubblicati da AMD e con la sua firma, e resta solo se sono tutti giusti. Prima chiede.`)),
         say(ffxGet || have)),
       h('button', { class: 'ghost', id: 'get-ffx', disabled: busy || !!run || !facts, onclick: () => getFfx(false) },
         busy ? (kept ? 'Checking them…' : 'Getting them…') : kept ? 'Check them' : "Get AMD's DLLs"));
@@ -2844,10 +2956,12 @@ function factRow(k) {
   if (k === '#dlss') {
     const busy = !!(dlssGet && dlssGet.busy);
     const d = (facts && facts.dlss) || {};
-    const have = !dlssGet && d.path ? { text: `Already on this PC: ${d.path}` + (d.used ? '' : ' (not used with these choices: DLSS off, upscaling off or frame generation on)'), level: 'ok' } : null;
+    const have = !dlssGet && d.path ? { text: L(`Already on this PC: ${d.path}` + (d.used ? '' : ' (not used with these choices: DLSS off, upscaling off or frame generation on)'),
+      `Già su questo PC: ${d.path}` + (d.used ? '' : ' (non usato con queste scelte: DLSS spento, upscaling spento o frame generation accesa)')), level: 'ok' } : null;
     return h('div', { class: 'row' },
       h('div', { class: 'what' }, h('div', { class: 'name' }, "Get NVIDIA's DLSS"),
-        h('div', { class: 'note' }, `NVIDIA cards only. From NVIDIA's own DLSS SDK on GitHub (v${d.version || '?'}, about ${d.mb || '?'} MB), into ${d.home || 'this PC'}: checked against the bytes NVIDIA published and NVIDIA's signature, kept only if right; NVIDIA's license comes with it. It asks first.`),
+        h('div', { class: 'note' }, L(`NVIDIA cards only. From NVIDIA's own DLSS SDK on GitHub (v${d.version || '?'}, about ${d.mb || '?'} MB), into ${d.home || 'this PC'}: checked against the bytes NVIDIA published and NVIDIA's signature, kept only if right; NVIDIA's license comes with it. It asks first.`,
+          `Solo schede NVIDIA. Dal DLSS SDK ufficiale di NVIDIA su GitHub (v${d.version || '?'}, circa ${d.mb || '?'} MB), in ${d.home || 'questo PC'}: viene controllato con i byte pubblicati da NVIDIA e con la sua firma, e resta solo se è giusto; la licenza di NVIDIA arriva insieme. Prima chiede.`)),
         say(dlssGet || have)),
       h('button', { class: 'ghost', id: 'get-dlss', disabled: busy || !!run || !facts, onclick: () => getDlss(false) },
         busy ? (d.kept ? 'Checking it…' : 'Getting it…') : d.kept ? 'Check it again' : "Get NVIDIA's DLSS"));
@@ -2978,23 +3092,18 @@ function factRow(k) {
 // The resolution the game draws at and the one it shows, from Resolution and Upscaling.
 const FSR_SCALE = { native: 1, quality: 0.67, balanced: 0.58, performance: 0.5 };
 function renderSize() {
-  let out = S.Output === 'title' ? '3840x2160' : '';
-  if (S.Output === 'screen') {
-    const o = offered('Output').find(x => x[0] === 'screen');
-    const m = o && /(\d+)x(\d+)/.exec(o[1]);
-    out = m ? m[1] + 'x' + m[2] : '';
-  } else if (!out) out = S.Output;
+  const out = S.Output === 'title' ? '3840x2160' : outputSize();
   const m = /^(\d+)x(\d+)$/.exec(out);
   const ffx = !!(facts && facts.ffx && facts.ffx.path);
   const dlss = dlssUsed();
   const mode = S.Fsr === 'auto' ? (ffx || dlss ? 'performance' : 'off') : S.Fsr;
   if (!m) return 'Shown at the resolution picked above.';
-  if (mode === 'off') return `Shown at ${out}; the game's own upscaler draws it` + (S.Fsr === 'auto' ? " (AMD's DLLs not found, so FSR stays off)." : '.');
+  if (mode === 'off') return [`Shown at ${out}; the game's own upscaler draws it.`, S.Fsr === 'auto' ? [' ', "AMD's files are not on this PC, so FSR stays off."] : null];
   const f = FSR_SCALE[mode] || 1;
   const w = Math.round(m[1] * f), hh = Math.round(m[2] * f);
   if (dlss) return f === 1 ? `Drawn and shown at ${out}: NVIDIA DLSS only smooths the edges.` : `The game draws at ${w}x${hh} and NVIDIA DLSS shows it at ${out}.`;
-  return f === 1 ? `Drawn and shown at ${out}: FSR only smooths the edges.` : `The game draws at ${w}x${hh} and AMD FSR shows it at ${out}.`
-    + (ffx ? '' : " It needs AMD's DLLs: Get AMD's DLLs below.");
+  return [f === 1 ? `Drawn and shown at ${out}: FSR only smooths the edges.` : `The game draws at ${w}x${hh} and AMD FSR shows it at ${out}.`,
+    ffx ? null : [' ', "It needs AMD's files, and they are not on this PC: Get AMD's DLLs below."]];
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -3101,7 +3210,7 @@ function pageOwnBlock(setBusy) {
       const slow = x.kind === 'hdd' && pageBands().slowMatters;
       return h('button', { class: 'pfdisk' + (x.drive === d.drive ? ' on' : ''), role: 'radio', 'aria-checked': String(x.drive === d.drive), id: 'mem-disk-' + x.drive[0],
         title: `${x.drive} ${tr(KIND[x.kind] || 'disk')}: ` + L(`${x.free} GB for it`, `${x.free} GB disponibili`) + (used >= 0 ? ' · ' + L(`${Math.round(used)}% full`, `pieno al ${Math.round(used)} %`) : ''),
-        onclick: () => { pfOwn = { gb: now.gb, drive: x.drive }; render(); } },
+        onclick: () => { pfOwn = { gb: pageOwnNow().gb, drive: x.drive }; render(); } },
         h('b', null, x.drive), h('span', null, tr(KIND_SHORT[x.kind] || 'disk')), h('span', { style: 'color:var(--mute2)' }, x.free + ' GB'),
         x.game ? h('span', { class: 'tag2' }, L('game', 'gioco')) : null,
         pageHere ? h('span', { class: 'tag2' }, L(`paging ${pageHere} GB`, `paging ${pageHere} GB`)) : null,
@@ -3110,7 +3219,15 @@ function pageOwnBlock(setBusy) {
     })),
     h('div', { style: 'display:flex;align-items:center;gap:10px' },
       h('input', { type: 'range', id: 'mem-own-size', min: '2', max: String(top), step: '2', value: String(Math.min(now.gb, top)), 'aria-label': tr('Page file size in GB'), style: 'flex:1;accent-color:var(--accent)',
-        oninput: e => { pfOwn = { gb: Number(e.target.value), drive: d.drive }; render(); const r = document.getElementById('mem-own-size'); if (r) r.focus(); } }),
+        // While it is dragged the slider stays and the rest of the block follows it; the page once it is let go.
+        oninput: e => {
+          pfOwn = { gb: Number(e.target.value), drive: d.drive };
+          const line = e.target.parentElement, fresh = [...pageOwnBlock(setBusy).children], at = fresh.findIndex(x => x.querySelector('#mem-own-size'));
+          while (line.nextSibling) line.nextSibling.remove();
+          line.after(...fresh.slice(at + 1));
+          line.lastChild.textContent = pfOwn.gb + ' GB';
+        },
+        onchange: () => render() }),
       h('b', { class: 'disp', style: 'font-size:20px;width:70px;text-align:right' }, now.gb + ' GB')),
     pageScale(top, d),
     warns.map(([level, text]) => h('div', { class: 'say', style: 'color:' + (LEVEL[level] || 'var(--mute2)') }, text)),
@@ -3182,6 +3299,9 @@ function askSaves() {
 }
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+const monthShort = i => (LANG === 'it' ? ['gen', 'feb', 'mar', 'apr', 'mag', 'giu', 'lug', 'ago', 'set', 'ott', 'nov', 'dic'] : MONTHS)[i];
+// "del 3 dic 2026", "dell'8 dic 2026": in Italian, before a date.
+const delDay = t => (/^(8|11) /.test(t) ? "dell'" : 'del ') + t;
 let savesOpen = new Set();  // the folders opened in the list (by their path)
 let savesAll = new Set();   // the lists shown whole ("Show all")
 
@@ -3194,11 +3314,11 @@ const slotText = s => (s.auto ? 'Autosave' : 'Slot ' + ((parseInt(s.container.re
 function folderName(dir, sv) {
   const p = String(dir).replace(/[\\/]+$/, '');
   const def = sv.backups.replace(/save-backups$/i, 'data');
-  if (p.toLowerCase() === def.toLowerCase()) return "This PC's default folder";
+  if (p.toLowerCase() === def.toLowerCase()) return L("This PC's default folder", 'La cartella predefinita di questo PC');
   if (p.toLowerCase().startsWith(sv.backups.toLowerCase())) {
     const m = /(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})/.exec(p.slice(sv.backups.length));
-    const why = /-before-restore$/i.test(p) ? ' (before a restore)' : /-before-copy$/i.test(p) ? ' (before a copy)' : /-before-update$/i.test(p) ? ' (before an update)' : '';
-    return (m ? `Backup of ${+m[3]} ${MONTHS[+m[2] - 1]} ${m[1]}, ${m[4]}:${m[5]}` : 'Backup') + why;
+    const why = backupWhy(p), day = m ? `${+m[3]} ${monthShort(+m[2] - 1)} ${m[1]}, ${m[4]}:${m[5]}` : '';
+    return (day ? L('Backup of ' + day, 'Backup ' + delDay(day)) : 'Backup') + (why ? ` (${tr(why)})` : '');
   }
   const parts = p.split(/[\\/]/);
   const last = parts[parts.length - 1] || p;
@@ -3219,8 +3339,7 @@ function moreWithData(dir) {
 function dateText(secs) {
   if (!secs) return '-';
   const d = new Date(secs * 1000);
-  const months = LANG === 'it' ? ['gen', 'feb', 'mar', 'apr', 'mag', 'giu', 'lug', 'ago', 'set', 'ott', 'nov', 'dic'] : MONTHS;
-  return `${d.getDate()} ${months[d.getMonth()]} ${d.getFullYear()} ·${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+  return `${d.getDate()} ${monthShort(d.getMonth())} ${d.getFullYear()} · ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
 }
 
 // The saves of a folder, one line each, like the game's own list: the name, its date and time beside
@@ -3245,7 +3364,7 @@ function saveRows(list, few) {
 function newestSave(list) { return (list || []).reduce((a, x) => (!a || x.when > a.when ? x : a), null); }
 function backupWhen(o, sv) {
   const m = /(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})/.exec(String(o.data).slice((sv.backups || '').length));
-  return m ? { text: `${+m[3]} ${MONTHS[+m[2] - 1]} ${m[1]} · ${m[4]}:${m[5]}`, key: m.slice(1).join('') } : { text: folderName(o.data, sv), key: '' };
+  return m ? { text: `${+m[3]} ${monthShort(+m[2] - 1)} ${m[1]} · ${m[4]}:${m[5]}`, key: m.slice(1).join('') } : { text: folderName(o.data, sv), key: '' };
 }
 
 // The Lab: the game's untested settings, written into its own settings.ini by the exe (lab.rs).
@@ -3255,7 +3374,11 @@ function labChanged() { return (LAB || []).filter(s => labValue(s.key) !== 'defa
 // Where a game setting of the Lab's list shows now: the Lab (testers'), or Graphics (moved there).
 function labInLab(s) { const l = levelOf('game:' + s.key); return l !== 'a' && l !== 'q' && cardFits(cardOf('game:' + s.key)); }
 function labInGraphics(s) { return levelOf('game:' + s.key) === 'a' && !!groupOf('game:' + s.key) && cardFits(cardOf('game:' + s.key)); }
-function labSet(k, v) { careNote(k, v); post('labSet\n' + k + '\n' + v); }
+function labSet(k, v) { labLast = k; careNote(k, v); post('labSet\n' + k + '\n' + v); }
+let labLast = '';          // the one changed last: when it did not go in, its row says why
+function labRefused(keys) {
+  return keys.includes(labLast) && lab && lab.said && lab.said.level === 'bad' ? h('div', { class: 'say', style: 'margin-top:5px;color:var(--bad)' }, lab.said.text) : null;
+}
 function labReset() {
   const games = lab ? labChanged().filter(labInLab).length : 0;
   const n = games + engineChanged().length;
@@ -3321,7 +3444,7 @@ function renderEngineTests(q, onlyChanged) {
       h('div', { class: 'note' }, h('b', null, 'What it needs:'), ' ', L(...fitNeeds(fitEntry(e)))),
       e.cost ? h('div', { class: 'note', style: 'color:var(--warn)' }, e.cost) : null,
       e.tried ? h('div', { class: 'note' }, h('b', null, 'Tried here:'), ' ', e.tried) : null,
-      h('div', { class: 'note selectable', style: 'font-family:var(--mono);font-size:11px' }, e.key + '=' + (now || '(release default, not passed)'))];
+      h('div', { class: 'note selectable', style: 'font-family:var(--mono);font-size:11px' }, e.key + '=' + (now || tr('(release default, not passed)')))];
     return h('div', { class: 'row' },
       h('div', { class: 'what' },
         h('div', { class: 'name' }, e.label, now ? h('span', { class: 'tag changed' }, 'Changed') : null, adviceTag('engine', e.key),
@@ -3390,11 +3513,10 @@ function adviceTag(part, key) {
   const done = now === a.value;
   return h('span', { class: 'tag advice', title: a.why }, (done ? '✓ ' : '') + tr('Advised here:') + ' ' + tr(a.shown));
 }
-let labAdviceHidden = false;
-try { labAdviceHidden = localStorage.getItem('hle-lab-advice') === 'hidden'; } catch (e) { labAdviceHidden = false; }
+let labAdviceHidden = store.getItem('hle-lab-advice') === 'hidden';
 function setAdviceHidden(v) {
   labAdviceHidden = v;
-  try { localStorage.setItem('hle-lab-advice', v ? 'hidden' : 'shown'); } catch (e) { /* this window only */ }
+  store.setItem('hle-lab-advice', v ? 'hidden' : 'shown');
   render();
 }
 function adviceName(a) {
@@ -3495,8 +3617,18 @@ let savesQuery = '';
 let savesMode = null;       // null, {kind:'move', from}, {kind:'put', src:{data,title,container,name,when,key}}
 let savesFree = false;      // every free slot shown
 let savesUndoDir = '';      // the backup the last slot change made
-let savesOthersShut = false;
-try { savesOthersShut = localStorage.getItem('hle-saves-others') === 'shut'; } catch (e) { savesOthersShut = false; }
+// The next starts load the saves of another folder ('' this PC's default one) and save there: what the
+// last slot change put away was the folder's left behind.
+function savesFolder(dir) {
+  S.DataDir = dir;
+  S.More = moreWithData('');
+  savesMode = null;
+  savesUndoDir = '';
+  changed();
+  askSaves();
+}
+const savesCount = n => L(`${n} save${n === 1 ? '' : 's'}`, `${n} salvatagg${n === 1 ? 'io' : 'i'}`);
+let savesOthersShut = store.getItem('hle-saves-others') === 'shut';
 const SLOTS = ['SARC0015', ...Array.from({ length: 15 }, (_, i) => 'SARC00' + String(i).padStart(2, '0'))];
 const slotName = c => (/^SARC0015$/i.test(c) ? L('Autosave', 'Automatico') : L('Manual', 'Manuale') + ' ' + ((parseInt(String(c).slice(4), 10) + 1) || c));
 const hhmm = secs => { const d = new Date(secs * 1000); return String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0'); };
@@ -3514,7 +3646,7 @@ function dayText(secs) {
 const shortWhen = secs => dayText(secs) + ' ' + hhmm(secs);
 function setOthersShut(v) {
   savesOthersShut = v;
-  try { localStorage.setItem('hle-saves-others', v ? 'shut' : 'open'); } catch (e) { /* this window only */ }
+  store.setItem('hle-saves-others', v ? 'shut' : 'open');
   render();
 }
 const EYE = '<path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>';
@@ -3599,7 +3731,7 @@ function slotsBoard(sv, otherPlaces, busy, why) {
         h('div', { class: 'hfolder', title: o.data }, h('span', null, folderName(o.data, sv)),
           h('button', { class: 'more', disabled: busy, title: why || L('The next starts load the saves of this folder and save there', 'Le prossime partite caricano i salvataggi di questa cartella e salvano lì'),
             onclick: () => ask(L(`Use the saves of "${folderName(o.data, sv)}"? The next starts load them and save there.`, `Usare i salvataggi di "${folderName(o.data, sv)}"? Le prossime partite li caricano e salvano lì.`),
-              L('Use these saves', 'Usa questi'), L('Not now', 'Non ora'), () => { S.DataDir = o.data; S.More = moreWithData(''); savesMode = null; changed(); askSaves(); }) }, L('Use this folder', 'Usa questa cartella'))), libraryPlace(o),
+              L('Use these saves', 'Usa questi'), L('Not now', 'Non ora'), () => savesFolder(o.data)) }, L('Use this folder', 'Usa questa cartella'))), libraryPlace(o),
         o.saves.slice().sort((x, y) => y.when - x.when).map(s => pickable({ data: o.data, title: o.title, container: s.container, name: saveName(s), when: s.when, key: 'o:' + o.data + ':' + s.container },
           saveName(s), shortWhen(s.when) + ' · ' + slotName(s.container), '', null))])));
   } else if (otherPlaces.length) {
@@ -3621,28 +3753,32 @@ function renderSaves() {
   const sv = saves;
   if (!sv) return h('div', { class: 'scroll' }, h('div', { class: 'card pane' }, h('div', { class: 'note' }, savesAsked ? 'Looking for your saves…' : '')));
   const m = sv.mine;
-  const busy = savesBusy || !!run;
-  const notWhile = run ? 'Not while the game runs' : null;
+  // Not with a game open, this window's or another: it writes its saves.
+  const busy = savesBusy || !!run || gameOpenElsewhere;
+  const notWhile = run || gameOpenElsewhere ? 'Not while the game runs' : null;
   const mineName = folderName(m.data, sv);
-  const mineIn = mineName.replace(/^This /, 'this ');  // in the middle of a sentence
-  const useFolder = o => { S.DataDir = o.data; S.More = moreWithData(''); changed(); askSaves(); };
-  const copyIn = o => ask(`Copy the saves of "${folderName(o.data, sv)}" into "${mineName}"? What is there now is backed up first.`, 'Copy them', 'Not now',
+  const mineIn = mineName.replace(/^(?:This|La) /, w => w.toLowerCase());  // in the middle of a sentence
+  const useFolder = o => savesFolder(o.data);
+  const copyIn = o => ask(L(`Copy the saves of "${folderName(o.data, sv)}" into "${mineName}"? What is there now is backed up first.`,
+    `Copiare i salvataggi di "${folderName(o.data, sv)}" in "${mineName}"? Prima viene fatto un backup di quelli che ci sono ora.`), 'Copy them', 'Not now',
     () => { savesBusy = true; render(); post(`savesCopy\n${o.data}\n${m.data}\n${o.title}`); });
-  const count = n => `${n} save${n === 1 ? '' : 's'}`;
+  const count = savesCount;
+  // What a backup put back brings, and what happens to the saves of now.
+  const newestIs = n => (n ? L(` Its newest save is "${saveName(n)}", ${dateText(n.when)}.`, ` Il suo salvataggio più recente è "${saveName(n)}", ${dateText(n.when)}.`) : '');
+  const keptFirst = () => (m.saves.length ? L(` The saves in "${mineName}" now are backed up first.`, ` Prima viene fatto un backup dei salvataggi che ora sono in "${mineName}".`) : '');
   // The last backup Back up now made, and Restore, which puts it back (what is there now is backed
   // up first). Its newest save is the first of its list.
   const last = sv.last;
   const lastWhen = last ? (/(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})/.exec(String(last.data).slice(sv.backups.length)) || null) : null;
-  const lastText = !last ? '' : (lastWhen ? `${+lastWhen[3]} ${MONTHS[+lastWhen[2] - 1]} ${lastWhen[1]} · ${lastWhen[4]}:${lastWhen[5]}` : folderName(last.data, sv));
+  const lastText = !last ? '' : (lastWhen ? `${+lastWhen[3]} ${monthShort(+lastWhen[2] - 1)} ${lastWhen[1]} · ${lastWhen[4]}:${lastWhen[5]}` : folderName(last.data, sv));
   const lastTop = last && last.saves.length ? last.saves[0] : null;
-  const restore = () => ask(`Restore your last backup, made ${lastText}?`
-      + (lastTop ? ` Its newest save is "${saveName(lastTop)}", ${dateText(lastTop.when)}.` : '')
-      + (m.saves.length ? ` The saves in "${mineName}" now are backed up first.` : ''),
+  const restore = () => ask(L(`Restore your last backup, made ${lastText}?`, `Ripristinare il tuo ultimo backup, ${delDay(lastText)}?`) + newestIs(lastTop) + keptFirst(),
     'Restore it', 'Not now', () => { savesBusy = true; render(); post(`savesRestore\n${last.data}\n${m.data}\n${last.title}`); });
   const restoreButton = () => h('button', { class: 'ghost', disabled: busy || !last, onclick: restore,
     title: notWhile || (last ? `${folderName(last.data, sv)} · ${count(last.saves.length)}` : 'No backup yet: Back up now makes one.') }, icon('undo', 'width:15px;height:15px'), ' ', 'Restore last backup');
   const lastLine = () => h('div', { class: 'note' }, last
-    ? `Last backup: ${lastText} · ${count(last.saves.length)}` + (lastTop ? `, the newest "${saveName(lastTop)}" (${dateText(lastTop.when)})` : '')
+    ? L(`Last backup: ${lastText} · ${count(last.saves.length)}`, `Ultimo backup: ${lastText} · ${count(last.saves.length)}`)
+      + (lastTop ? L(`, the newest "${saveName(lastTop)}" (${dateText(lastTop.when)})`, `, il più recente "${saveName(lastTop)}" (${dateText(lastTop.when)})`) : '')
     : 'No backup yet: Back up now makes one, and Restore last backup puts it back.');
   const where = (text, dir) => h('div', { title: dir, style: 'display:flex;align-items:center;gap:8px;font-size:12.5px;color:var(--mute2)' },
     icon('files', 'width:14px;height:14px;opacity:.7;flex:none'), text);
@@ -3653,13 +3789,17 @@ function renderSaves() {
   const main = found
     ? h('div', { class: 'card pane', style: 'border-color:var(--accent)' },
       h('h2', { class: 'disp' }, 'Your saves'),
-      h('div', { class: 'say' }, `They are not in the folder the next start uses (${mineIn}, empty). One click and the game loads these:`),
+      h('div', { class: 'say' }, found.backup
+        ? L(`The folder the next start uses is empty (${mineIn}). These are in a backup: one click puts them back in it.`, `La cartella che userà la prossima partita è vuota (${mineIn}). Questi sono in un backup: un clic li rimette lì.`)
+        : L(`They are not in the folder the next start uses (${mineIn}, empty). One click and the game loads these:`, `Non sono nella cartella che userà la prossima partita (${mineIn}, vuota). Un clic e il gioco carica questi:`)),
       where(`${folderName(found.data, sv)} · ${count(found.saves.length)}`, found.data),
       saveRows(found.saves),
       h('div', { class: 'btnrow' },
-        h('button', { class: 'primary', disabled: busy, title: notWhile, onclick: () => useFolder(found) }, 'Use these saves'),
-        h('button', { class: 'ghost', disabled: busy, title: notWhile, onclick: () => copyIn(found) }, 'Copy to my saves'),
-        last ? restoreButton() : null,
+        // (A backup is never played in: the old automatic ones are cleaned away.)
+        found.backup ? h('button', { class: 'primary', id: 'saves-found-back', disabled: busy, title: notWhile, onclick: () => restoreOne(found) }, 'Restore it')
+          : [h('button', { class: 'primary', disabled: busy, title: notWhile, onclick: () => useFolder(found) }, 'Use these saves'),
+            h('button', { class: 'ghost', disabled: busy, title: notWhile, onclick: () => copyIn(found) }, 'Copy to my saves')],
+        last && last.data !== found.data ? restoreButton() : null,
         h('button', { class: 'ghost', disabled: savesAsked, onclick: askSaves }, savesAsked ? 'Looking…' : 'Look again')),
       last ? lastLine() : null)
     : h('div', { class: 'card pane' },
@@ -3678,7 +3818,7 @@ function renderSaves() {
         h('button', { class: 'ghost', disabled: !sv.there, title: m.data, onclick: () => post('savesOpen\n' + m.data) }, icon('files', 'width:15px;height:15px'), ' ', 'Open the folder'),
         libraryZip(busy, notWhile),
         S.DataDir || /HLE_DATA_DIR\s*=/i.test(S.More || '') ? h('button', { class: 'ghost', disabled: busy, title: notWhile,
-          onclick: () => { S.DataDir = ''; S.More = moreWithData(''); changed(); askSaves(); } }, "Use this PC's default folder") : null,
+          onclick: () => savesFolder('') }, "Use this PC's default folder") : null,
         h('button', { class: 'ghost', disabled: savesAsked, onclick: askSaves }, savesAsked ? 'Looking…' : 'Look again')),
       lastLine());
   const said = sv.said ? h('div', { class: 'say selectable', style: 'color:' + (LEVEL[sv.said.level] || 'var(--soft)') }, sv.said.text) : null;
@@ -3700,7 +3840,7 @@ function renderSaves() {
     const n = newestSave(o.saves);
     const toggle = () => { if (open) savesOpen.delete(o.data); else savesOpen.add(o.data); render(); };
     return h('div', { class: 'ftrow' + (open ? ' open' : '') },
-      h('div', { class: 'ftmain', title: o.data, onclick: toggle },
+      h('button', { class: 'ftmain', id: 'folder-' + o.data.replace(/[^A-Za-z0-9]/g, '-'), 'aria-expanded': String(open), title: o.data, onclick: toggle },
         h('span', { class: 'ftname' }, folderName(o.data, sv)),
         h('span', { class: 'ftsave' }, n ? saveName(n) : '-', ' ', n ? saveTag(n) : null),
         h('span', { class: 'ftdate' }, n ? dateText(n.when) : '-'),
@@ -3708,7 +3848,7 @@ function renderSaves() {
       open ? h('div', { class: 'ftmore' }, libraryPlace(o), saveRows(o.saves),
         h('div', { class: 'btnrow' },
           h('button', { class: 'ghost small', disabled: busy, title: notWhile,
-            onclick: () => ask(`Use the saves of "${folderName(o.data, sv)}"? The next starts load them and save there.`, 'Use these saves', 'Not now', () => useFolder(o)) }, 'Use these saves'),
+            onclick: () => ask(L(`Use the saves of "${folderName(o.data, sv)}"? The next starts load them and save there.`, `Usare i salvataggi di "${folderName(o.data, sv)}"? Le prossime partite li caricano e salvano lì.`), 'Use these saves', 'Not now', () => useFolder(o)) }, 'Use these saves'),
           h('button', { class: 'ghost small', disabled: busy || !m.data, title: notWhile, onclick: () => copyIn(o) }, 'Copy to my saves'),
           h('button', { class: 'ghost small', title: o.data, onclick: () => post('savesOpen\n' + o.data) }, 'Open the folder'))) : null);
   };
@@ -3720,13 +3860,12 @@ function renderSaves() {
       h('div', { class: 'fthead' }, h('span', null, 'Folder'), h('span', null, 'Newest save'), h('span', null, 'Date'), h('span', null, '')),
       (all ? listed : listed.slice(0, FEW)).map(folderRow))
       : h('div', { class: 'note' }, q ? 'No folder matches that.' : 'None found on this PC.'),
-    all ? null : h('button', { class: 'ghost small', style: 'align-self:flex-start', onclick: () => { savesAll.add('others'); render(); } }, `Show all ${listed.length}`)), 0);
+    all ? null : h('button', { class: 'ghost small', style: 'align-self:flex-start', onclick: () => { savesAll.add('others'); render(); } }, L(`Show all ${listed.length}`, `Mostra tutte e ${listed.length}`))), 0);
 
   // 3. Backups by date, newest first, each with its own Restore; the automatic backup's switch on top.
   const restoreOne = o => {
     const w = backupWhen(o, sv), n = newestSave(o.saves);
-    ask(`Restore the backup of ${w.text}?` + (n ? ` Its newest save is "${saveName(n)}", ${dateText(n.when)}.` : '')
-      + (m.saves.length ? ` The saves in "${mineName}" now are backed up first.` : ''),
+    ask(L(`Restore the backup of ${w.text}?`, `Ripristinare il backup ${delDay(w.text)}?`) + newestIs(n) + keptFirst(),
     'Restore it', 'Not now', () => { savesBusy = true; render(); post(`savesRestore\n${o.data}\n${m.data}\n${o.title}`); });
   };
   const allB = savesAll.has('backups') || backups.length <= FEW + 1;
@@ -3739,13 +3878,13 @@ function renderSaves() {
     backups.length ? h('div', { class: 'card ftable' }, (allB ? backups : backups.slice(0, FEW)).map(o => {
       const w = backupWhen(o, sv), n = newestSave(o.saves);
       return h('div', { class: 'ftrow' }, h('div', { class: 'ftmain', style: 'cursor:default', title: o.data },
-        h('span', { class: 'ftname' }, w.text, /-auto$/i.test(o.data) ? h('span', { class: 'note', style: 'margin-left:8px' }, tr('before a start')) : /-before-update$/i.test(o.data) ? h('span', { class: 'note', style: 'margin-left:8px' }, tr('before an update')) : null),
+        h('span', { class: 'ftname' }, w.text, backupWhy(o.data) ? h('span', { class: 'note', style: 'margin-left:8px' }, backupWhy(o.data)) : null),
         h('span', { class: 'ftsave' }, n ? saveName(n) : '-', ' ', n ? saveTag(n) : null),
         h('span', { class: 'ftdate' }, count(o.saves.length)),
         h('span', { class: 'ftn' }, h('button', { class: 'ghost small', disabled: busy || !m.data, title: notWhile,
           onclick: e => { e.stopPropagation(); restoreOne(o); } }, icon('undo', 'width:14px;height:14px'), ' ', 'Restore'))));
     })) : h('div', { class: 'note' }, 'None yet: Back up now makes one, and copying saves in or restoring makes one first.'),
-    allB ? null : h('button', { class: 'ghost small', style: 'align-self:flex-start', onclick: () => { savesAll.add('backups'); render(); } }, `Show all ${backups.length}`));
+    allB ? null : h('button', { class: 'ghost small', style: 'align-self:flex-start', onclick: () => { savesAll.add('backups'); render(); } }, L(`Show all ${backups.length}`, `Mostra tutti e ${backups.length}`)));
 
   return h('div', { class: 'scroll', 'data-scroll': 'tab-saves' },
     main, said, board, found ? others : null,
@@ -3757,7 +3896,8 @@ function renderSaves() {
 function askPageSet() {
   const m = mem;
   if (!m || !m.canSet || !(m.pageGB > 0)) return;
-  ask(`Set the page file to ${m.pageGB} GB, up to ${m.maxGB} GB? Windows asks for administrator rights next. A larger file is taken at once where Windows allows it, else at the next restart.`,
+  ask(L(`Set the page file to ${m.pageGB} GB, up to ${m.maxGB} GB? Windows asks for administrator rights next. A larger file is taken at once where Windows allows it, else at the next restart.`,
+    `Impostare il file di paging a ${m.pageGB} GB, fino a ${m.maxGB} GB? Poi Windows chiede i diritti di amministratore. Un file più grande vale subito dove Windows lo permette, altrimenti dal prossimo riavvio.`),
     'Set it', 'Not now', () => post(`pagefile\n${m.pageGB * 1024}\n${m.maxGB * 1024}`));
 }
 
@@ -3805,13 +3945,18 @@ function getDlss(fromStart) {
   const begin = () => { dlssFromStart = fromStart; post('dlss'); };
   if (fromStart) return begin();
   if (d.kept) {
-    ask(`NVIDIA's DLSS is already in ${d.home}. Check it again against the bytes NVIDIA published and NVIDIA's signature? `
-      + `Nothing is downloaded while it is right; only if it is not is it got again from NVIDIA (about ${d.mb} MB).`, 'Check it again', 'Not now', begin);
+    ask(L(`NVIDIA's DLSS is already in ${d.home}. Check it again against the bytes NVIDIA published and NVIDIA's signature? `
+      + `Nothing is downloaded while it is right; only if it is not is it got again from NVIDIA (about ${d.mb} MB).`,
+    `NVIDIA DLSS è già in ${d.home}. Ricontrollarlo con i byte pubblicati da NVIDIA e con la sua firma? `
+      + `Se è giusto non si scarica niente; solo se non lo è viene ripreso da NVIDIA (circa ${d.mb} MB).`), 'Check it again', 'Not now', begin);
     return;
   }
-  ask(`Get NVIDIA's DLSS (nvngx_dlss.dll) from NVIDIA's own DLSS SDK repository on GitHub (v${d.version || '?'}), with NVIDIA's license, `
+  ask(L(`Get NVIDIA's DLSS (nvngx_dlss.dll) from NVIDIA's own DLSS SDK repository on GitHub (v${d.version || '?'}), with NVIDIA's license, `
     + `about ${d.mb || '?'} MB, into ${d.home || 'this PC'}? It is checked against the bytes NVIDIA published and NVIDIA's signature, and kept only `
-    + "if right. NVIDIA's license applies to it: for NVIDIA cards only.", "Get NVIDIA's DLSS", 'Not now', begin);
+    + "if right. NVIDIA's license applies to it: for NVIDIA cards only.",
+  `Scaricare NVIDIA DLSS (nvngx_dlss.dll) dal DLSS SDK ufficiale di NVIDIA su GitHub (v${d.version || '?'}), con la licenza di NVIDIA, `
+    + `circa ${d.mb || '?'} MB, in ${d.home || 'questo PC'}? Viene controllato con i byte pubblicati da NVIDIA e con la sua firma, e resta solo `
+    + 'se è giusto. Vale la licenza di NVIDIA: solo per schede NVIDIA.'), "Get NVIDIA's DLSS", 'Not now', begin);
 }
 
 // Get AMD's DLLs (launcher.ps1 -GetFidelityFX): asked first, unless Start just offered it.
@@ -3820,13 +3965,18 @@ function getFfx(fromStart) {
   const begin = () => { ffxFromStart = fromStart; post('ffx'); };
   if (fromStart) return begin();
   if (facts && facts.ffxKept) {
-    ask(`AMD's DLLs are already in ${facts.ffxHome}. Check them again against the bytes AMD published and AMD's signature? `
-      + `Nothing is downloaded while they are right; only if one is not are they got again from AMD (about ${facts.ffxMB} MB).`, 'Check them', 'Not now', begin);
+    ask(L(`AMD's DLLs are already in ${facts.ffxHome}. Check them again against the bytes AMD published and AMD's signature? `
+      + `Nothing is downloaded while they are right; only if one is not are they got again from AMD (about ${facts.ffxMB} MB).`,
+    `Le DLL di AMD sono già in ${facts.ffxHome}. Ricontrollarle con i byte pubblicati da AMD e con la sua firma? `
+      + `Se sono giuste non si scarica niente; solo se una non lo è vengono riprese da AMD (circa ${facts.ffxMB} MB).`), 'Check them', 'Not now', begin);
     return;
   }
-  ask(`Get AMD's FidelityFX DLLs for PC from AMD's own FidelityFX SDK repository on GitHub (v2.4.0): the upscaler, frame generation, AMD's loader and AMD's license, `
+  ask(L(`Get AMD's FidelityFX DLLs for PC from AMD's own FidelityFX SDK repository on GitHub (v2.4.0): the upscaler, frame generation, AMD's loader and AMD's license, `
     + `about ${facts ? facts.ffxMB : '?'} MB, into ${facts ? facts.ffxHome : 'this PC'}? Each file is checked against the bytes AMD published and AMD's signature, and kept only `
-    + "if all are right. AMD's license applies to them.", 'Get them', 'Not now', begin);
+    + "if all are right. AMD's license applies to them.",
+  `Scaricare le DLL FidelityFX di AMD per PC dal FidelityFX SDK ufficiale di AMD su GitHub (v2.4.0): l'upscaler, la frame generation, il caricatore di AMD e la sua licenza, `
+    + `circa ${facts ? facts.ffxMB : '?'} MB, in ${facts ? facts.ffxHome : 'questo PC'}? Ogni file viene controllato con i byte pubblicati da AMD e con la sua firma, e restano solo `
+    + 'se sono tutti giusti. Vale la licenza di AMD.'), 'Get them', 'Not now', begin);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -3960,11 +4110,10 @@ function onOutput(m) {
 
 // The start's output: a panel at the bottom of Diagnostics, closed until you open it (kept as you
 // leave it); lines coloured by level, no wrapping, and a filter for warnings and errors only.
-let outOpen = false, outOnlyBad = false;
-try { outOpen = localStorage.getItem('hle-out-open') === '1'; } catch (e) { outOpen = false; }
+let outOpen = store.getItem('hle-out-open') === '1', outOnlyBad = false;
 function setOutOpen(v) {
   outOpen = v;
-  try { localStorage.setItem('hle-out-open', v ? '1' : '0'); } catch (e) { /* this window only */ }
+  store.setItem('hle-out-open', v ? '1' : '0');
   render();
   if (v) requestAnimationFrame(() => { outPre.scrollTop = outPre.scrollHeight; });
 }
@@ -3972,7 +4121,7 @@ function renderOutput() {
   const name = out.log ? out.log.split(/[\\/]/).pop() : '';
   const status = !out.got ? 'Reading…'
     : !out.log ? (run ? 'Starting…' : "No start yet: a start's output shows here as it prints it.")
-      : (out.running ? 'Live: ' : 'The last start: ') + name + (out.skipped ? ' (its beginning is in the file: Open the log)' : '');
+      : (out.running ? L('Live: ', 'In diretta: ') : L('The last start: ', "L'ultimo avvio: ")) + name + (out.skipped ? L(' (its beginning is in the file: Open the log)', ' (l\'inizio è nel file: Apri il log)') : '');
   outPre.classList.toggle('only', outOnlyBad);
   const bad = outPre.querySelectorAll ? outPre.querySelectorAll('span.e').length : 0;
   const warn = outPre.querySelectorAll ? outPre.querySelectorAll('span.w').length : 0;
@@ -4019,8 +4168,12 @@ function closeModal(then) {
   modal = null;
   renderModal();
   if (then) then();
-  // With a controller, back to what asked (its id, else its place).
-  if (padOn && m && !padHere()) {
+  // Closed without an answer: the list that asked shows again what counts.
+  else if (m && m.kind === 'ask') render();
+  // A question after a question goes back where the first one would.
+  if (modal && m && !modal.from) { modal.from = m.from; modal.fromId = m.fromId; }
+  // With a controller or the keyboard, back to what asked (its id, else its place).
+  if (byKeys() && m && !padHere()) {
     const e = m.fromId && document.getElementById(m.fromId);
     if (e && !e.disabled) padFocus(e); else if (m.from) padFocusPlace(m.from);
   }
@@ -4034,7 +4187,11 @@ function renderModal() {
     modal.fromId = a && a.id;
   }
   const old = document.getElementById('modal');
+  // The same box drawn again stays where it was read to.
+  const read = old && modal && modal.drawn ? old.querySelector('.boxbody') : null, at = read ? read.scrollTop : 0;
   if (old) old.remove();
+  // The page behind takes no key and no click meanwhile.
+  document.getElementById('app').inert = !!modal;
   if (!modal) return;
   const m = modal;
   const box = m.kind === 'node' ? dialogBox(m) : m.kind === 'ask'
@@ -4052,11 +4209,14 @@ function renderModal() {
       h('pre', { class: 'outtext selectable' }, m.text));
   const shade = h('div', { class: 'modal', id: 'modal', onclick: e => { if (e.target === shade) closeModal(); } }, box);
   document.body.append(shade);
+  m.drawn = true;
+  if (at) shade.querySelector('.boxbody').scrollTop = at;
   const first = document.getElementById('modal-no');
   if (first) first.focus();
 }
 
-document.addEventListener('keydown', e => { if (e.key === 'Escape' && modal) closeModal(); });
+// (One Escape closes one thing: what is under the box does not see it.)
+document.addEventListener('keydown', e => { if (e.key === 'Escape' && modal) { e.stopImmediatePropagation(); closeModal(); } });
 
 function copyText(text) {
   const t = h('textarea', { style: 'position:fixed;left:-9999px;top:0;opacity:0', 'aria-hidden': 'true' });
@@ -4142,6 +4302,18 @@ function shoot(force) {
   requestAnimationFrame(() => requestAnimationFrame(() => post('shown\n' + report())));
 }
 
+// A job of launcher.ps1 that said nothing before it ended.
+const endedText = code => L(`Ended (exit code ${code}).`, `Finito (codice di uscita ${code}).`);
+// The game's own file did not take a change: said on any page, the line that called it done goes, and
+// what waited to read it back (a preset, a proposal) waits no more.
+function fileRefused(m) {
+  if (!m.said || m.said.level !== 'bad') return;
+  carePopEnd();
+  const part = !!presetBusy;
+  presetBusy = null;
+  toast(part ? L('Part of it was not set. ', 'Una parte non è stata messa. ') + tr(m.said.text) : m.said.text);
+}
+
 // ---------------------------------------------------------------------------------------------
 // The exe's messages
 function onMessage(m) {
@@ -4167,6 +4339,7 @@ function onMessage(m) {
         setLang(S.LauncherLanguage);
         if (dataFromMore() && !m.shot) post('save\n' + serialize());
       }
+      takenMark();
       if (m.running) run = { preload: false, since: Date.now(), progress: null, cachesDone: true };
       if (m.last) last = m.last;
       if (last && reportMeasured(last.report)) markMeasured();
@@ -4175,6 +4348,8 @@ function onMessage(m) {
       render();
       // Settings: the window kept or not, both shortcuts, and a game left open by an earlier window.
       if (!m.shot) { post('windowGet'); post('shortcutGet'); if (m.repo) post('gameOpen'); }
+      // What was changed in the game while no window was there to take it.
+      if (m.repo && !m.running && !m.shot) post('menuGet');
       if (m.repo) {
         askFacts();
         // Home's page-file line, and the Memory tab.
@@ -4197,6 +4372,14 @@ function onMessage(m) {
     }
     case 'saved':
       break;
+    // The choices are here, not in their file: tried again with the next change, or at Play.
+    case 'notSaved':
+      saveOwed = true;
+      toast(m.text);
+      break;
+    case 'menu':
+      takenCame(m);
+      break;
     case 'pads':
       // The PlayStation pads read from HID (only while this window is in front), beside the Gamepad
       // API's own: a pad both list counts once per button all the same.
@@ -4211,6 +4394,8 @@ function onMessage(m) {
       render();
       break;
     case 'error':
+      // An update (a way back, a build) the program refused: it never began.
+      if (updRun && !updRun.begun) { updRun = null; render(); }
       if (savesBusy) { savesBusy = false; render(); }
       if (startPending) { startPending = false; render(); }
       if (logPack && logPack.busy) { logPack = { ok: false, text: m.text || '' }; render(); }
@@ -4221,8 +4406,6 @@ function onMessage(m) {
       factsError = '';
       factsAsked = false;
       if (page === 'settings') libraryAsk('place');
-      // A resolution this screen does not offer is left at the default, as launcher.ps1 does.
-      if (facts && Array.isArray(facts.output) && !facts.output.some(o => o[0] === S.Output)) S.Output = SPEC.options.Output[0][0];
       if (planWanted && canPlan() && !planBusy) { planWanted = false; askPlan(); }
       // By itself only for the release build (what -EngineOnly makes); the diagnostic one is built by hand.
       if (facts && !facts.built && S.Build !== 'diag' && init && init.repo && !init.shot && !run && !updRun && !engineAuto) { engineAuto = true; askEngine(); }
@@ -4258,7 +4441,7 @@ function onMessage(m) {
     case 'pagefileDone': {
       const lines = Array.isArray(m.lines) ? m.lines : [];
       // Still busy until the page files are read again: the button stays off until that says how it went.
-      memSet = { busy: true, checking: true, text: lines.length ? lines.slice(-3).join(' ') : `Ended (exit code ${m.code}).`, level: m.code === 0 ? 'ok' : 'warn' };
+      memSet = { busy: true, checking: true, text: lines.length ? lines.slice(-3).map(tr).join(' ') : endedText(m.code), level: m.code === 0 ? 'ok' : 'warn' };
       askMemory();
       render();
       break;
@@ -4290,7 +4473,7 @@ function onMessage(m) {
       break;
     }
     case 'planProgress':
-      if (planBusy && m.state) { planProg = m.state; render(); }
+      if (planBusy && m.state) { planProg = m.state; if (page === 'home' || document.getElementById('plan-text')) render(); }
       break;
     case 'plan':
       if (m.plan) plan = m.plan;
@@ -4308,7 +4491,7 @@ function onMessage(m) {
       break;
     case 'getDone': {
       const lines = Array.isArray(m.lines) ? m.lines : [];
-      got[m.what] = { busy: false, text: lines.length ? lines[lines.length - 1] : `Ended (exit code ${m.code}).`, level: m.code === 0 ? 'ok' : 'bad' };
+      got[m.what] = { busy: false, text: lines.length ? tr(lines[lines.length - 1]) : endedText(m.code), level: m.code === 0 ? 'ok' : 'bad' };
       askFacts();
       render();
       break;
@@ -4322,8 +4505,8 @@ function onMessage(m) {
       break;
     case 'dlssDone': {
       const lines = Array.isArray(m.lines) ? m.lines : [];
-      let text = lines.length ? lines[lines.length - 1] : `Ended (exit code ${m.code}).`;
-      if (m.code === 0 && dlssFromStart) text += ' Press Play.';
+      let text = lines.length ? tr(lines[lines.length - 1]) : endedText(m.code);
+      if (m.code === 0 && dlssFromStart) text += L(' Press Play.', ' Premi Gioca.');
       dlssGet = { busy: false, text, level: m.code === 0 ? 'ok' : 'bad' };
       // Got: the page knows it at once, so Play does not offer it again before the new facts come.
       if (m.code === 0 && facts && facts.dlss && !facts.dlss.path) {
@@ -4335,7 +4518,7 @@ function onMessage(m) {
       break;
     }
     case 'ffxStarted':
-      ffxGet = { busy: true, text: facts && facts.ffxKept ? 'Checking the ones already here…' : `Getting them from AMD (${facts ? facts.ffxMB : '?'} MB)…`, level: '' };
+      ffxGet = { busy: true, text: facts && facts.ffxKept ? 'Checking the ones already here…' : L(`Getting them from AMD (${facts ? facts.ffxMB : '?'} MB)…`, `Le scarico da AMD (${facts ? facts.ffxMB : '?'} MB)…`), level: '' };
       render();
       break;
     case 'ffxStep':
@@ -4343,8 +4526,8 @@ function onMessage(m) {
       break;
     case 'ffxDone': {
       const lines = Array.isArray(m.lines) ? m.lines : [];
-      let text = lines.length ? lines[lines.length - 1] : `Ended (exit code ${m.code}).`;
-      if (m.code === 0 && ffxFromStart) text += ' Press Play.';
+      let text = lines.length ? tr(lines[lines.length - 1]) : endedText(m.code);
+      if (m.code === 0 && ffxFromStart) text += L(' Press Play.', ' Premi Gioca.');
       ffxGet = { busy: false, text, level: m.code === 0 ? 'ok' : 'bad' };
       // Looked for again: the folder they went to is the first place.
       askFacts();
@@ -4381,8 +4564,30 @@ function onMessage(m) {
       clearTimeout(gameOpenTimer);
       if (gameOpenElsewhere) gameOpenTimer = setTimeout(() => post('gameOpen'), 5000);
       if (was !== gameOpenElsewhere) render();
+      // Closed now: what was changed in it is taken, and its match read, as after a game of this window's.
+      if (was && !gameOpenElsewhere && !run) {
+        post('menuGet');
+        post('lastGet');
+        savesUndoDir = '';
+        askSaves();
+        if (labAsked) post('labGet');
+        if (picAsked) post('picGet');
+        planWanted = true;
+        askFacts();
+        askMemory();
+      }
       break;
     }
+    case 'last':
+      if (!m.last || run) break;
+      last = m.last;
+      afterGame();
+      render();
+      break;
+    case 'pc':
+      // Read again: another disk for the game than the one looked at first.
+      if (init && m.pc) { init.pc = m.pc; render(); }
+      break;
     case 'keepLogsPlan': {
       if (m.n !== keepLogsWant) break;
       const v = keepLogsWant;
@@ -4421,7 +4626,8 @@ function onMessage(m) {
       saves = m;
       savesAsked = false;
       savesBusy = false;
-      if (m.said && m.said.undo) savesUndoDir = m.said.undo;
+      // A change of the slots can be undone until the next thing done to the saves, or the next match.
+      if (m.said) savesUndoDir = m.said.undo || '';
       if (savesMode && savesMode.kind === 'move' && !(m.mine.saves || []).some(s => String(s.container).toUpperCase() === savesMode.from)) savesMode = null;
       if (page === 'saves' || page === 'home') render();
       shoot();
@@ -4442,10 +4648,12 @@ function onMessage(m) {
     case 'updateStarted':
       updDone = null;
       if (!updRun) updRun = { state: null, lines: [] };
+      updRun.begun = true;
       render();
       break;
     case 'updateProgress':
       if (!updRun) updRun = { state: null, lines: [] };
+      updRun.begun = true;
       updRun.state = m.state || updRun.state;
       updRun.lines = Array.isArray(m.lines) ? m.lines : updRun.lines;
       if (page === 'updates' || page === 'home') render();
@@ -4462,6 +4670,8 @@ function onMessage(m) {
     }
     case 'started':
       startPending = false;
+      // The choices taken from the game before have been played with now: no longer news.
+      if (!m.preload) { takenStarted(); savesUndoDir = ''; }
       run = { preload: !!m.preload, log: m.log, since: Date.now(), progress: null, cachesDone: false, launch: null };
       stopArmed = false;
       ffxFromStart = false;
@@ -4488,25 +4698,31 @@ function onMessage(m) {
       // seconds (followFile), and most reads find it as it was.
       const same = lab && JSON.stringify(lab) === JSON.stringify(m);
       lab = m;
+      fileRefused(m);
       if (!same) render();
       break;
     }
     case 'pic': {
       const same = pic && JSON.stringify(pic) === JSON.stringify(m);
       pic = m;
+      fileRefused(m);
       if (!same) render();
       break;
     }
     case 'ended':
       run = null;
+      // What was changed in it (F10) becomes the choices here, before anything reads them; with a game still
+      // there (restarted from its own menu, or slow to close) once it is gone.
+      post('menuGet');
+      post('gameOpen');
       // The game is closed: the Lab can be changed again (and the game may have written its file).
       if (labAsked) post('labGet');
       if (picAsked) post('picGet');
       stopArmed = false;
       last = { log: m.log, tail: m.tail || [], code: m.code, seconds: m.seconds, preload: !!m.preload, report: m.report || null, stoppedIn: m.stoppedIn || null,
         exit: m.exit == null ? null : m.exit, why: m.why || null };
-      // The launcher works out the best settings from the game just closed.
-      if (!m.preload) afterGame();
+      // The launcher works out the best settings from the game just closed, and Home continues from its save.
+      if (!m.preload) { afterGame(); askSaves(); }
       // Home's What's new goes once a game was played with this version.
       if (!m.preload && !m.stoppedIn) newsSeenNow();
       out.idle = false;
@@ -4726,7 +4942,7 @@ function padBack() {
 
 function padTab(step) {
   if (padPicker || modal || (init && init.setup)) return;
-  const list = Object.keys(TABS).filter(p => (!TABS[p].expert || expert) && !TABS[p].away);
+  const list = Object.keys(TABS).filter(p => (!TABS[p].expert || expert) && !TABS[p].away && (!TABS[p].tester || testerMode || page === p || navCount(p)));
   const i = list.indexOf(page);
   go(list[(i + step + list.length) % list.length]);
   padFocus(document.getElementById('nav-' + page));
@@ -4854,6 +5070,7 @@ window.addEventListener('wheel', () => padSet(false), { passive: true });
 const LOGO = /*LOGO*/null;
 /*HOME*/
 /*CARE*/
+/*TAKEN*/
 /*CHOICES*/
 /*LIBRARY*/
 if (view) view.addEventListener('message', e => onMessage(e.data));

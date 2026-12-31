@@ -25,6 +25,8 @@
 #[cfg(windows)]
 mod care;
 #[cfg(windows)]
+mod kept;
+#[cfg(windows)]
 mod library;
 #[cfg(windows)]
 mod updates;
@@ -45,6 +47,8 @@ mod drivercache;
 mod nvheap;
 mod sysinfo;
 #[cfg(windows)]
+mod taken;
+#[cfg(windows)]
 mod window;
 
 use std::fmt::Write as _;
@@ -64,12 +68,15 @@ const LAB_MARK: &str = "/*LAB*/null";
 const ENGINE_MARK: &str = "/*ENGINE*/null";
 /// Where the page takes what the Lab's settings did when tried here (`lab.rs`, `ui/lab-tried.json`).
 const TRIED_MARK: &str = "/*TRIED*/null";
+/// Where the page takes what it kept for itself (`kept.rs`).
+const KEPT_MARK: &str = "/*KEPT*/null";
 /// The page's parts kept in files of their own, and where the page takes each: its looks (last in its
 /// `<style>`) and its functions (in its script, after its own).
-const PARTS: [(&str, &str); 5] = [
+const PARTS: [(&str, &str); 6] = [
     ("/*CSS*/", include_str!("ui/citrone.css")),
     ("/*HOME*/", include_str!("ui/home.js")),
     ("/*CARE*/", include_str!("ui/care.js")),
+    ("/*TAKEN*/", include_str!("ui/taken.js")),
     ("/*CHOICES*/", include_str!("ui/choices.js")),
     ("/*LIBRARY*/", include_str!("ui/library.js")),
 ];
@@ -77,13 +84,14 @@ const PARTS: [(&str, &str); 5] = [
 const LOGO: &str = include_str!("ui/logo.svg");
 const LOGO_MARK: &str = "/*LOGO*/null";
 
-/// The page with its parts, the choices, the Italian words and the Lab's settings in it.
-fn page() -> String {
+/// The page with its parts, the choices, the Italian words, the Lab's settings and what it kept (`kept`) in it.
+fn page(kept: &str) -> String {
     // The parts first: what is pasted later (words, choices) is never searched for a mark.
     let page = PARTS.iter().fold(PAGE.replacen(LOGO_MARK, &json_str(LOGO.trim()), 1), |p, (mark, part)| p.replacen(mark, part.trim(), 1));
     page.replacen(SPEC_MARK, SPEC.trim(), 1).replacen(LANG_IT_MARK, LANG_IT.trim(), 1).replacen(LAB_MARK, lab::LAB.trim(), 1)
         .replacen(ENGINE_MARK, lab::ENGINE.trim(), 1)
         .replacen(TRIED_MARK, lab::TRIED.trim(), 1)
+        .replacen(KEPT_MARK, kept, 1)
 }
 
 /// What the program was started with.
@@ -103,6 +111,8 @@ struct Args {
     uninstall: bool,
     /// `-UninstallNow <folder>`: the removal itself, by a copy of this exe outside the folder.
     uninstall_now: Option<PathBuf>,
+    /// `-Italian`: its words in Italian (with `-UninstallNow`, which reads no choices).
+    italian: bool,
     /// `-Drop <folder>`: started from a copy that was moved; the folder it came from is taken away (`place.rs`).
     drop: Option<PathBuf>,
 }
@@ -118,6 +128,9 @@ const COMMIT: &str = env!("HLE_LAUNCHER_COMMIT");
 /// in turn inherits it. A policy set by Group Policy still wins, as it would over the switch.
 pub(crate) fn powershell() -> std::process::Command {
     let mut c = std::process::Command::new("powershell.exe");
+    // The tests work in a data folder of their own, never in the player's.
+    #[cfg(test)]
+    c.env("LOCALAPPDATA", std::env::temp_dir().join("hle-launcher-tests"));
     c.env("PSExecutionPolicyPreference", "Bypass").arg("-NoProfile");
     c
 }
@@ -134,6 +147,7 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
             "expert" => a.expert = true,
             "after" => a.after = Some(value()?.trim().parse().map_err(|_| format!("{arg} needs a process id"))?),
             "uninstall" => a.uninstall = true,
+            "italian" => a.italian = true,
             "drop" => a.drop = Some(PathBuf::from(value()?)),
             "uninstallnow" => a.uninstall_now = Some(PathBuf::from(value()?)),
             _ => return Err(format!("Not known: {arg}. Known: -Settings <file>, -Shot <png> [-Page <name>] [-Expert], -After <pid>, -Uninstall.")),
@@ -509,8 +523,12 @@ mod tests {
         assert_eq!(PAGE.matches(LANG_IT_MARK).count(), 1);
         assert_eq!(PAGE.matches(LAB_MARK).count(), 1);
         assert!(!lab::LAB.to_ascii_lowercase().contains("</script"));
-        let p = page();
+        let p = page(r#"{"hle-shut":"kept"}"#);
         assert!(!p.contains(LAB_MARK));
+        assert_eq!(PAGE.matches(KEPT_MARK).count(), 1);
+        assert!(p.contains(r#"const KEPT = {"hle-shut":"kept"} || {};"#));
+        // (Refused to a page given as a text: `kept.rs`.)
+        assert!(!["localStorage", "sessionStorage", "indexedDB", "document.cookie"].iter().any(|own| p.contains(own)), "the page has no storage of its own");
         assert_eq!(PAGE.matches(ENGINE_MARK).count(), 1);
         assert!(!p.contains(ENGINE_MARK));
         assert_eq!(PAGE.matches(TRIED_MARK).count(), 1);

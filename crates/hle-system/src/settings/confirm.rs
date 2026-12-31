@@ -1,7 +1,8 @@
-//! A change that may spoil the picture or take it away (what upscales and how, what generates
-//! frames, the window) is on trial at first: it runs at once, but it is written only when the
-//! player says to keep it. Without a yes in [`TIME`] the value before comes back. A game that ends
-//! meanwhile starts with the old one too, as the files never had the new.
+//! A change that may spoil the picture or end the game (what upscales and how, what generates
+//! frames, the window) is on trial at first: it runs at once, and it is written once the game has
+//! gone on with it for [`TIME`], at a yes, or as the menu closes. The value before comes back only
+//! when the player says so. A game that ends or hangs meanwhile starts with the old one, as the
+//! files never had the new (and [`tick`] goes on only while the title asks for input).
 //!
 //! Also here: a value given to the run alone ([`run_with`]), by which the look at the values of
 //! before (`super::before`) and the search (`super::culprit`) go too.
@@ -165,7 +166,7 @@ fn now_at(s: &State, row: Row) -> usize {
     }
 }
 
-/// Yes: written, as any other change.
+/// Yes, or nothing said against it: written, as any other change.
 fn keep(s: &mut State) {
     let Some(trial) = s.menu.confirm.trial.take() else { return };
     let (label, value) = words(s, trial.row, now_at(s, trial.row));
@@ -178,18 +179,20 @@ fn keep(s: &mut State) {
                 Ok(()) => format!("written to {}", s.path.display()),
                 Err(e) => format!("not written to {} ({e})", s.path.display()),
             };
+            super::changes::note(s.opts[o].def.key, to);
             println!("settings       menu: {} {to} kept; {saved}", s.opts[o].def.key);
         }
         Row::Window => {
             let to = menu::value(s, WINDOW);
             menu::set_value(s, WINDOW, to.as_deref());
+            super::changes::note(WINDOW, to.as_deref().unwrap_or("windowed"));
             println!("settings       menu: {WINDOW} kept");
         }
     }
     s.menu.notes.push(format("confirm.kept", &[&label, &value]), false, Instant::now());
 }
 
-/// No, or no answer: the value before.
+/// No, or a title that ends: the value before.
 fn back(s: &mut State) {
     let Some(trial) = s.menu.confirm.trial.take() else { return };
     let (label, value) = words(s, trial.row, trial.before);
@@ -248,14 +251,14 @@ pub(super) fn tick(s: &mut State, now: Instant) -> bool {
     trial.pass(now);
     let (over, changed) = (trial.left.is_zero(), trial.seconds() != said);
     if over {
-        back(s);
+        keep(s);
     }
     changed
 }
 
-/// The menu closes: that is no yes.
+/// The menu closes: the player saw the picture and goes on with it. (Not as the title ends.)
 pub(super) fn closed(s: &mut State) {
-    back(s);
+    if crate::modules::lifecycle::title_ending() { back(s) } else { keep(s) }
 }
 
 /// The question, while a change is on trial.

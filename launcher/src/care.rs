@@ -66,6 +66,11 @@ pub(crate) fn job(id: &str, name: &str, percent: Option<u32>, text: &str, can_ca
     ));
 }
 
+/// Whether a long work is under way.
+pub(crate) fn at_work() -> bool {
+    !lock(&JOBS).is_empty()
+}
+
 /// Whether the page asked to stop this work (the work looks, stops and says `done`).
 pub(crate) fn cancelled(id: &str) -> bool {
     lock(&JOBS).iter().any(|j| j.0 == id && j.2)
@@ -297,9 +302,71 @@ fn read_spec(spec: &str) -> Vec<(String, Vec<String>)> {
     out
 }
 
-/// The value as the launcher writes it, when `key` takes it.
-fn allowed<'a>(values: &'a [String], value: &str) -> Option<&'a str> {
-    values.iter().find(|v| v.eq_ignore_ascii_case(value.trim())).map(String::as_str)
+/// What a choice takes beside its list (`launcher.ps1`, `$accepts`): the F10 menu's other values, or any number
+/// between two; and the values of an earlier version, each with what it is now (`$renamedValues`).
+#[derive(Default)]
+struct Beside {
+    values: Vec<(String, String)>,
+    numbers: Vec<(String, f64, f64, bool)>,
+    renamed: Vec<(String, String, String)>,
+}
+
+fn beside() -> &'static Beside {
+    static BESIDE: OnceLock<Beside> = OnceLock::new();
+    BESIDE.get_or_init(|| {
+        let mut out = Beside::default();
+        let Some(spec) = Json::read(crate::SPEC) else { return out };
+        if let Some(Json::Map(accepts)) = spec.get("accepts") {
+            for (key, what) in accepts {
+                match what {
+                    Json::List(list) => out.values.extend(list.iter().filter_map(|v| match v {
+                        Json::List(v) => v.first().and_then(Json::text).map(|v| (key.clone(), v.to_owned())),
+                        _ => None,
+                    })),
+                    Json::Map(_) => {
+                        let number = |k: &str| match what.get(k) {
+                            Some(Json::Number(n)) => *n,
+                            _ => f64::NAN,
+                        };
+                        out.numbers.push((key.clone(), number("min"), number("max"), what.get("whole").is_some()));
+                    }
+                    _ => {}
+                }
+            }
+        }
+        if let Some(Json::Map(renamed)) = spec.get("renamedValues") {
+            for (key, values) in renamed {
+                let Json::Map(values) = values else { continue };
+                out.renamed.extend(values.iter().filter_map(|(old, new)| Some((key.clone(), old.clone(), new.text()?.to_owned()))));
+            }
+        }
+        out
+    })
+}
+
+/// The value as the launcher writes it, when `key` takes it (as `takenValue` of `ui/taken.js` and `Test-Choice`
+/// of `launcher.ps1`): one of its `values`, or of what it takes beside them.
+fn allowed(key: &str, values: &[String], value: &str) -> Option<String> {
+    let value = value.trim();
+    let beside = beside();
+    let value = beside.renamed.iter().find(|(k, old, _)| k == key && old == value).map_or(value, |(_, _, new)| new);
+    let own = values.iter().chain(beside.values.iter().filter(|(k, _)| k == key).map(|(_, v)| v)).find(|v| v.eq_ignore_ascii_case(value));
+    if own.is_some() {
+        return own.cloned();
+    }
+    let (_, min, max, whole) = beside.numbers.iter().find(|(k, ..)| k == key)?;
+    let plain = if *whole { value } else { value.strip_prefix(['-', '+']).unwrap_or(value) };
+    let digits = |t: &str| !t.is_empty() && t.bytes().all(|b| b.is_ascii_digit());
+    let written = match plain.split_once('.') {
+        Some((a, b)) => !whole && digits(a) && digits(b),
+        None => digits(plain),
+    };
+    let n: f64 = value.parse().ok().filter(|_| written)?;
+    if n < *min || n > *max {
+        return None;
+    }
+    // The same number as one of the list: written as the list has it.
+    Some(values.iter().find(|v| v.parse() == Ok(n)).cloned().unwrap_or_else(|| n.to_string()))
 }
 
 /// The choices a file has: each one known, at its default when the file does not say it or says a value it
@@ -311,7 +378,7 @@ fn choices(text: &str) -> Vec<(&'static str, String)> {
             let said = crate::window::choice(text, key);
             let value = match values.first() {
                 None => said,
-                Some(first) => allowed(values, &said).unwrap_or(first).to_owned(),
+                Some(first) => allowed(key, values, &said).unwrap_or_else(|| first.clone()),
             };
             (key.as_str(), value)
         })
@@ -572,9 +639,12 @@ pub(crate) fn ended(r: &Report, seconds: u64) -> String {
         keep_stable(choices, game.as_deref(), (played / 60.0) as u64);
     }
     stable_again();
-    if stopped {
-        return "null".to_owned();
-    }
+    if stopped { "null".to_owned() } else { told(r, seconds) }
+}
+
+/// Why a match ended badly, for the page ("null" when it did not): also one that no window saw end, read
+/// later from its log. Nothing is kept.
+pub(crate) fn told(r: &Report, seconds: u64) -> String {
     let differs = stable_back().is_some_and(|b| !b.choices.is_empty() || !b.game.is_empty());
     why(r, seconds, differs, crate::window::nv_heap_low).map_or("null".to_owned(), |w| w.json())
 }
@@ -855,8 +925,8 @@ fn preset_choices(text: &str) -> Vec<(&'static str, String)> {
         let said = crate::window::choice(text, key);
         if key == "LabEngine" {
             out.push((key.as_str(), crate::lab::engine_changed(&said).join(";")));
-        } else if let Some(v) = allowed(values, &said) {
-            out.push((key.as_str(), v.to_owned()));
+        } else if let Some(v) = allowed(key, values, &said) {
+            out.push((key.as_str(), v));
         }
     }
     out
@@ -982,13 +1052,17 @@ fn presets_after(done: Result<(), String>) {
     send(presets());
 }
 
-const PRESET_FILES: (&str, &str) = ("Presets (*.ini)", "*.ini");
+/// The kind of a preset's file, for Windows' dialogs.
+fn preset_files() -> (&'static str, &'static str) {
+    (if crate::window::it() { "Preset (*.ini)" } else { "Presets (*.ini)" }, "*.ini")
+}
 
 fn preset_export(raw: String) {
     later_run(move |hwnd| {
         let done = preset_file(&raw).and_then(|(name, file)| {
             let text = read_preset(&file).ok_or("That preset is not there any more.")?;
-            match ask_save(hwnd, "Export the preset", PRESET_FILES.0, PRESET_FILES.1, &format!("{name}.ini")) {
+            let title = if crate::window::it() { "Esporta il preset" } else { "Export the preset" };
+            match ask_save(hwnd, title, preset_files().0, preset_files().1, &format!("{name}.ini")) {
                 // Written again from its choices: nothing else that may be in the file goes out.
                 Some(to) => fs::write(&to, preset_text(&name, &preset_choices(&text), &preset_game(&text, false))).map_err(|e| format!("Not written: {e}")),
                 None => Ok(()),
@@ -1128,7 +1202,8 @@ pub(crate) fn message(name: &str, data: &[&str]) -> bool {
         "ownPresetDelete" if !shot => presets_after(preset_delete(first)),
         "ownPresetExport" if !shot => preset_export(first.to_owned()),
         "ownPresetImport" if !shot => later_run(|hwnd| {
-            if let Some(file) = ask_file(hwnd, "Import a preset", PRESET_FILES.0, PRESET_FILES.1) {
+            let title = if crate::window::it() { "Importa un preset" } else { "Import a preset" };
+            if let Some(file) = ask_file(hwnd, title, preset_files().0, preset_files().1) {
                 presets_after(preset_import(&file));
             }
         }),
@@ -1191,6 +1266,16 @@ mod tests {
         let of = |k: &str| all.iter().find(|c| c.0 == k).map(|c| c.1.as_str());
         assert_eq!((of("TextureDetail"), of("Hdr"), of("More"), of("Mods"), of("Unknown")), (Some("1"), Some("off"), Some("HLE_X=1"), Some("on"), None));
         assert!(known().iter().any(|(k, v)| k == "WarmPreset" && !v.is_empty()));
+        // What a choice takes beside its list, as the page and launcher.ps1 have it.
+        let takes = |key: &str, value: &str| known().iter().find(|(k, _)| k == key).and_then(|(_, v)| allowed(key, v, value));
+        for (key, value, now) in [
+            ("FrameRate", "40", Some("60")), ("FrameRate", "144", Some("144")), ("FrameRate", "90", None), ("Fsr", "Ultra Quality", Some("ultra quality")),
+            ("Output", "3440x1440", Some("3440x1440")), ("Output", "1x1", None), ("Exposure", "+0.5", Some("0.5")), ("Exposure", "-0.25", Some("-0.25")),
+            ("Exposure", "0.0", Some("0")), ("Exposure", "nan", None), ("Exposure", "1e0", None), ("MouseSens", "1.35", Some("1.35")), ("MouseSens", "2", Some("2.0")),
+            ("MouseSens", "11", None), ("StreamBudget", "2300", Some("2300")), ("StreamBudget", "2300.5", None), ("StreamBudget", "auto", Some("auto")),
+        ] {
+            assert_eq!(takes(key, value).as_deref(), now, "{key}={value}");
+        }
         assert_eq!(choices_changed("Mods=on\nExe=a", "Mods=off\nExe=a"), [("Mods".to_owned(), "on".to_owned(), "off".to_owned())]);
         // A file that says nothing of a choice has its default: no change.
         assert!(choices_changed("", "Mods=on\r\nHdr=off\r\n").is_empty());

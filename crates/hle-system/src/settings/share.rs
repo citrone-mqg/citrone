@@ -192,8 +192,10 @@ pub(super) enum MenuSet {
 /// What an import will do, checked: nothing here is applied yet.
 #[derive(Default)]
 pub(super) struct Plan {
-    /// An option of `SETTINGS` (its index) and the pick.
+    /// An option of `SETTINGS` (its index) and the pick in its list there.
     pub(super) settings: Vec<(usize, Pick)>,
+    /// One given a value between its choices (a launcher's, exported): its index, the number and the text.
+    pub(super) typed: Vec<(usize, f64, String)>,
     pub(super) menu: Vec<MenuSet>,
     /// A start option of `STARTS` (its index) and the index of its value.
     pub(super) starts: Vec<(usize, usize)>,
@@ -208,7 +210,7 @@ impl Plan {
     /// How many values the plan sets.
     #[cfg(test)]
     pub(super) fn count(&self) -> usize {
-        self.settings.len() + self.menu.len() + self.starts.len() + self.controls.count()
+        self.settings.len() + self.typed.len() + self.menu.len() + self.starts.len() + self.controls.count()
     }
 }
 
@@ -254,10 +256,15 @@ pub(super) fn plan(lines: &[Line]) -> Plan {
         match l.section.as_str() {
             SETTINGS_SECTION => match SETTINGS.iter().position(|d| d.key == hle_game::settings::renamed_key(&l.key).unwrap_or(&l.key)) {
                 None => plan.ignored.push(name),
-                Some(i) => match parse_choice(&SETTINGS[i], &l.value) {
-                    Some(pick) => plan.settings.push((i, pick)),
-                    None => bad(&mut plan),
-                },
+                // (A value of an older version's that is no longer a choice is the one in its place.)
+                Some(i) => {
+                    let value = super::renamed(SETTINGS[i].key, &l.value);
+                    match (parse_choice(&SETTINGS[i], value), super::number_of(&SETTINGS[i], value)) {
+                        (Some(pick), _) => plan.settings.push((i, pick)),
+                        (None, Some(v)) => plan.typed.push((i, v, value.to_owned())),
+                        (None, None) => bad(&mut plan),
+                    }
+                }
             },
             MENU_SECTION => match l.key.as_str() {
                 "style" => match l.value.to_ascii_lowercase().as_str() {
@@ -377,7 +384,12 @@ fn controls_need_restart(c: &ControlsImport, running_keyboard_driving: bool, aut
 pub(super) fn apply(s: &mut State, mut plan: Plan) -> Outcome {
     let mut applied = 0;
     let mut restart = false;
-    for (i, pick) in std::mem::take(&mut plan.settings) {
+    // (By this run's lists, which may have a value more than the ones written.)
+    let mut settings: Vec<(usize, Pick)> = std::mem::take(&mut plan.settings).into_iter().map(|(i, pick)| (i, super::pick_of(&s.opts[i], pick))).collect();
+    for (i, v, text) in std::mem::take(&mut plan.typed) {
+        settings.push((i, Some(super::place_last(&mut s.opts[i], v, &text))));
+    }
+    for (i, pick) in settings {
         let key = SETTINGS[i].key;
         if let Some(var) = s.opts[i].def.env.filter(|_| s.opts[i].env.is_some()) {
             plan.skipped.push((format!("{SETTINGS_SECTION}.{key}"), format!("fixed by {var} in the environment")));
@@ -920,6 +932,53 @@ mod tests {
         assert_eq!(s.opts[gamma].wanted, Some(0));
         assert!(saved.contains(&format!("gamma = {choice}")), "{saved}");
         assert_eq!(menu_file, "see = 50\n");
+    }
+
+    /// A launcher's value between two choices (sharpening 0.25) moves the picks after it in this run's
+    /// list, and one of another player's (0.75) is in no list yet: an import still sets what the file says.
+    #[test]
+    fn an_import_sets_the_number_the_file_has_beside_a_value_of_the_launchers() {
+        let dir = std::env::temp_dir().join(format!("hle-share-typed-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("a scratch folder");
+        let mut s = State {
+            path: dir.join("settings.ini"),
+            file: super::super::file::File::parse(&super::super::file::default_text()),
+            opts: SETTINGS
+                .iter()
+                .map(|def| super::super::Opt { def, wanted: None, running: None, queued: None, title: None, env: None })
+                .collect(),
+            menu: Default::default(),
+            manager: None,
+            live: false,
+            applied: false,
+        };
+        let sharp = SETTINGS.iter().position(|d| d.key == "upscaler_sharpening").expect("sharpening");
+        let i = super::super::place(&mut s.opts[sharp], 0.25, "0.25");
+        s.opts[sharp].wanted = Some(i);
+        let mut got = Vec::new();
+        for value in ["1", "0.25", "0.75", "0.3", "0.8125", "nonsense"] {
+            let text = format!("[hle-settings]\nversion = 1\n[settings]\nupscaler_sharpening = {value}\n");
+            let planned = plan(&parse(&text).unwrap());
+            let count = planned.count();
+            let outcome = apply(&mut s, planned);
+            assert_eq!(outcome.applied, count);
+            got.push((s.opts[sharp].wanted.map(|i| s.opts[sharp].def.choices[i].text), outcome.skipped.len()));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(got, [(Some("1"), 0), (Some("0.25"), 0), (Some("0.75"), 0), (Some("0.3"), 0), (Some("0.8125"), 0), (Some("0.8125"), 1)]);
+    }
+
+    /// The 40 frames a second of an export from before 1.0.2, a choice no longer there.
+    #[test]
+    fn an_import_takes_a_choice_that_went_for_the_one_in_its_place() {
+        let planned = |fps: &str| {
+            let p = plan(&parse(&format!("[hle-settings]\nversion = 1\n[settings]\nframe_rate = {fps}\n")).unwrap());
+            assert!(p.skipped.is_empty() && p.ignored.is_empty());
+            (p.settings.iter().map(|&(i, pick)| pick.map(|n| SETTINGS[i].choices[n].text)).collect::<Vec<_>>(), p.typed.iter().map(|t| t.1).collect::<Vec<_>>())
+        };
+        assert_eq!(planned("40"), (vec![Some("60")], vec![]));
+        assert_eq!(planned("120"), (vec![Some("120")], vec![]));
+        assert_eq!(planned("90"), (vec![], vec![90.0]));
     }
 
     #[test]

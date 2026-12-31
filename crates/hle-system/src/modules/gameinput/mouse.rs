@@ -1068,7 +1068,7 @@ fn store() -> &'static Mutex<LiveStore> {
             .or_else(|_| std::env::var("DARNER_MOUSE_SENS"))
             .ok()
             .and_then(|s| s.trim().parse::<f32>().ok())
-            .filter(|v| v.is_finite() && *v > 0.05)
+            .filter(|v| v.is_finite() && *v >= MIN_SENS)
             .unwrap_or(1.0);
         let mut invert_y = std::env::var("HLE_MOUSE_INVERT_Y")
             .or_else(|_| std::env::var("DARNER_MOUSE_INVERT_Y"))
@@ -1124,24 +1124,29 @@ fn store() -> &'static Mutex<LiveStore> {
             );
         }
 
-        if let Some(v) = custom
-            .get("sensitivity")
-            .or_else(|| custom.get("mouse_sensitivity"))
+        // The file goes over a variable, but for one the launcher passes that takes back what is
+        // changed in the game: its choice is then the newer of the two.
+        let kept = |key: &str, var: &str| {
+            custom.get(key).filter(|_| !(crate::settings::launcher_takes_changes() && std::env::var_os(var).is_some_and(|v| !v.is_empty())))
+        };
+        if let Some(v) = kept("sensitivity", "HLE_MOUSE_SENS")
+            .or_else(|| kept("mouse_sensitivity", "HLE_MOUSE_SENS"))
             .and_then(|s| s.parse::<f32>().ok())
             && v.is_finite() && v >= 0.01 {
                 sens = v;
             }
-        if let Some(v) = custom.get("invert_y") {
+        if let Some(v) = kept("invert_y", "HLE_MOUSE_INVERT_Y") {
             invert_y = v == "1" || v.eq_ignore_ascii_case("true") || v.eq_ignore_ascii_case("on");
         }
-        if let Some(v) = custom.get("wheel_invert") {
+        if let Some(v) = kept("wheel_invert", "HLE_WHEEL_SCROLL_INVERT") {
             wheel_inv = v == "1" || v.eq_ignore_ascii_case("true") || v.eq_ignore_ascii_case("on");
         }
-        if let Some(v) = custom.get("vehicle_auto_center")
+        if let Some(v) = kept("vehicle_auto_center", "HLE_VEHICLE_AUTO_CENTER")
             && let Some(mode) = AutoCenterMode::parse(v)
         {
             auto_center = mode;
         }
+        let keys_drive = kept("keyboard_driving", "HLE_KEYBOARD_DRIVING").cloned();
         if controls_mode() == ControlsMode::Auto
             && let Some(v) = custom.get("enabled")
         {
@@ -1149,7 +1154,7 @@ fn store() -> &'static Mutex<LiveStore> {
         }
         let profile = load_profile(&mut raw_text, &mut custom);
         let on_off = |v: &str| v == "1" || v.eq_ignore_ascii_case("true") || v.eq_ignore_ascii_case("on");
-        let keyboard_driving = if let Some(v) = custom.get("keyboard_driving") {
+        let keyboard_driving = if let Some(v) = &keys_drive {
             on_off(v)
         } else if let Ok(v) = std::env::var("HLE_KEYBOARD_DRIVING") {
             v.trim() == "1"
@@ -1321,6 +1326,10 @@ pub(crate) fn set_live_enabled(on: bool) -> Result<PathBuf, String> {
 }
 
 pub(crate) fn set_sensitivity(sens: f32) -> Result<PathBuf, String> {
+    put_sensitivity(sens).inspect(|_| crate::settings::control_changed("sensitivity", &format!("{:.2}", look_sensitivity())))
+}
+
+fn put_sensitivity(sens: f32) -> Result<PathBuf, String> {
     let clamped = sens.clamp(MIN_SENS, MAX_SENS);
     mutate_and_save(|s| {
         s.sens = clamped;
@@ -1331,6 +1340,39 @@ pub(crate) fn set_sensitivity(sens: f32) -> Result<PathBuf, String> {
     })
 }
 
+/// The option `key` at its default in the store and the file; whether it was not.
+pub(crate) fn back_to_default(key: &str) -> bool {
+    let classic = store().lock().unwrap_or_else(|e| e.into_inner()).profile == Profile::Classic;
+    let _ = load_config();
+    let done = match key {
+        "sensitivity" if look_sensitivity() != 1.0 => put_sensitivity(1.0),
+        "invert_y" if look_invert_y() => put_switch("invert_y", false, |s, on| s.invert_y = on),
+        "wheel_invert" if wheel_invert() => put_switch("wheel_invert", false, |s, on| s.wheel_invert = on),
+        "vehicle_auto_center" if vehicle_auto_center_mode() != AutoCenterMode::On => put_auto_center(AutoCenterMode::On),
+        "keyboard_driving" if keyboard_driving_wanted() != classic => put_switch("keyboard_driving", classic, |s, on| s.keyboard_driving = on),
+        _ => return false,
+    };
+    if let Err(e) = &done {
+        tracing::warn!("controls.ini: {key} not written at its default ({e})");
+    }
+    true
+}
+
+/// An on or off option of `controls.ini` set in the store (`put`) and written.
+fn put_switch(key: &str, on: bool, put: impl FnOnce(&mut LiveStore, bool)) -> Result<PathBuf, String> {
+    mutate_and_save(|s| {
+        put(s, on);
+        let val = if on { "1" } else { "0" };
+        s.entries.insert(key.to_owned(), val.to_owned());
+        s.raw_text = upsert_ini_key(&s.raw_text, key, &[], val);
+    })
+}
+
+/// [`put_switch`] by the player, who may have started the game from a launcher that takes it back.
+fn change_switch(key: &str, on: bool, put: impl FnOnce(&mut LiveStore, bool)) -> Result<PathBuf, String> {
+    put_switch(key, on, put).inspect(|_| crate::settings::control_changed(key, if on { "1" } else { "0" }))
+}
+
 pub(crate) fn adjust_sensitivity(factor: f32) -> f32 {
     let cur = look_sensitivity();
     let next = (cur * factor).clamp(MIN_SENS, MAX_SENS);
@@ -1339,12 +1381,7 @@ pub(crate) fn adjust_sensitivity(factor: f32) -> f32 {
 }
 
 pub(crate) fn set_invert_y(on: bool) -> Result<PathBuf, String> {
-    mutate_and_save(|s| {
-        s.invert_y = on;
-        let val = if on { "1" } else { "0" };
-        s.entries.insert("invert_y".to_owned(), val.to_owned());
-        s.raw_text = upsert_ini_key(&s.raw_text, "invert_y", &[], val);
-    })
+    change_switch("invert_y", on, |s, on| s.invert_y = on)
 }
 
 pub(crate) fn wheel_invert() -> bool {
@@ -1353,15 +1390,14 @@ pub(crate) fn wheel_invert() -> bool {
 }
 
 pub(crate) fn set_wheel_invert(on: bool) -> Result<PathBuf, String> {
-    mutate_and_save(|s| {
-        s.wheel_invert = on;
-        let val = if on { "1" } else { "0" };
-        s.entries.insert("wheel_invert".to_owned(), val.to_owned());
-        s.raw_text = upsert_ini_key(&s.raw_text, "wheel_invert", &[], val);
-    })
+    change_switch("wheel_invert", on, |s, on| s.wheel_invert = on)
 }
 
 pub(crate) fn set_vehicle_auto_center_mode(mode: AutoCenterMode) -> Result<PathBuf, String> {
+    put_auto_center(mode).inspect(|_| crate::settings::control_changed("vehicle_auto_center", mode.ini_value()))
+}
+
+fn put_auto_center(mode: AutoCenterMode) -> Result<PathBuf, String> {
     mutate_and_save(|s| {
         s.vehicle_auto_center = mode;
         let val = mode.ini_value();
@@ -1374,13 +1410,7 @@ pub(crate) fn set_vehicle_auto_center_mode(mode: AutoCenterMode) -> Result<PathB
 /// Saves whether W/S should drive the vehicle throttle and brake. The hook
 /// reads this preference at title startup, so the setting takes effect after a restart.
 pub(crate) fn set_keyboard_driving(on: bool) -> Result<PathBuf, String> {
-    mutate_and_save(|s| {
-        s.keyboard_driving = on;
-        let val = if on { "1" } else { "0" };
-        s.entries
-            .insert("keyboard_driving".to_owned(), val.to_owned());
-        s.raw_text = upsert_ini_key(&s.raw_text, "keyboard_driving", &[], val);
-    })
+    change_switch("keyboard_driving", on, |s, on| s.keyboard_driving = on)
 }
 
 pub(crate) fn format_binding(control_key: &str) -> String {
@@ -1567,6 +1597,24 @@ pub(crate) fn import_controls(c: &ControlsImport) -> Result<PathBuf, String> {
             mark_custom(s);
         }
     })
+    .inspect(|_| told(c))
+}
+
+/// The controls of `c` that a launcher may have passed, told to it as changed in the game: else it
+/// would pass its own again at the next start, over `controls.ini`.
+fn told(c: &ControlsImport) {
+    let on_off = |on: bool| if on { "1" } else { "0" }.to_owned();
+    for (key, value) in [
+        ("sensitivity", c.sensitivity.map(|v| format!("{:.2}", v.clamp(MIN_SENS, MAX_SENS)))),
+        ("invert_y", c.invert_y.map(on_off)),
+        ("wheel_invert", c.wheel_invert.map(on_off)),
+        ("vehicle_auto_center", c.vehicle_auto_center.map(|mode| mode.ini_value().to_owned())),
+        ("keyboard_driving", c.keyboard_driving.map(on_off)),
+    ] {
+        if let Some(value) = value {
+            crate::settings::control_changed(key, &value);
+        }
+    }
 }
 
 /// A set of key & mouse bindings the F10 Controls tab can switch between.
@@ -1924,6 +1972,15 @@ pub(crate) fn reset_defaults() -> Result<PathBuf, String> {
         s.enabled = controls_mode() != ControlsMode::Pad;
         apply_profile_to(&mut s.raw_text, &mut s.entries, Profile::Classic);
         s.profile = Profile::Classic;
+    })
+    .inspect(|_| {
+        told(&ControlsImport {
+            sensitivity: Some(1.0),
+            invert_y: Some(false),
+            wheel_invert: Some(false),
+            vehicle_auto_center: Some(AutoCenterMode::On),
+            ..Default::default()
+        });
     })
 }
 

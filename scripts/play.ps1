@@ -16,7 +16,7 @@
 #               engine's default), ultra performance; HLE_UPSCALER_SCALE
 # -FrameGen     off (the default), 2x .. 6x; HLE_FRAME_GENERATION (needs an upscaler)
 # -FidelityFX   the folder with AMD's amd_fidelityfx_loader_dx12.dll; HLE_FSR_PATH
-# -FrameRate    title (its own 30, the default), 40, 60, 120, 240 or unlimited (1000, the engine's top); HLE_FRAME_RATE
+# -FrameRate    title (its own 30, the default), 60, 120, 144, 240 or unlimited (1000, the engine's top); HLE_FRAME_RATE
 # -SkipMovies   once (logos and intros) or all (the menu backgrounds too); HLE_SKIP_BINK
 # -Cores        fast (the default), ccd, title or free: where the title's threads run; HLE_CORES
 # -PipelineThreads  auto (the default: by processors and RAM) or a number; HLE_PRELOAD_THREADS
@@ -42,7 +42,7 @@ param(
     [string]$Scale = '',
     [ValidateSet('off', '2x', '3x', '4x', '5x', '6x')][string]$FrameGen = 'off',
     [string]$FidelityFX = '',
-    [ValidateSet('title', '40', '60', '120', '240', 'unlimited')][string]$FrameRate = 'title',
+    [ValidateSet('title', '60', '120', '144', '240', 'unlimited')][string]$FrameRate = 'title',
     [ValidateSet('', 'once', 'all')][string]$SkipMovies = '',
     [ValidateSet('fast', 'ccd', 'title', 'free')][string]$Cores = 'fast',
     [string]$PipelineThreads = 'auto',
@@ -53,7 +53,7 @@ param(
     [switch]$List,
     [object]$More = @{}
 )
-$repo = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
+$repo = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
 # -More as a string ("K=V;K=V", or the text of a hashtable): `powershell -File` hands every argument
 # over as text.
 if ($More -is [string]) {
@@ -143,7 +143,7 @@ if (-not (Test-Path -LiteralPath (Join-Path (Split-Path $hle -Parent) 'D3D12\D3D
     Write-Host "play.ps1: no D3D12\D3D12Core.dll beside $hle (the Agility SDK, README.md): the engine falls back to Windows' own Direct3D 12."
 }
 # The settings of other starts and older lines go from this window (HLE_* but the
-# paths), then this start's are put in.
+# settings file's), then this start's are put in.
 Get-ChildItem Env: | Where-Object { $_.Name -match '^HLE_' -and $_.Name -ne 'HLE_CONFIG' } | ForEach-Object { Remove-Item -LiteralPath "Env:$($_.Name)" }
 foreach ($k in $settings.Keys) { Set-Item -LiteralPath "Env:$k" -Value $settings[$k] }
 $Exe = (Resolve-Path -LiteralPath $Exe).Path
@@ -151,7 +151,7 @@ $run = @('run', $Exe)
 if ($Console -ne 'auto') { $run += @('--console', $Console) }
 if ($StreamBudget -ne 'auto') { $run += @('--stream-budget', $StreamBudget) }
 $run += '--execute'
-Push-Location (Split-Path $hle -Parent)
+Push-Location -LiteralPath (Split-Path $hle -Parent)
 try {
     & $hle @run
 } finally { Pop-Location }

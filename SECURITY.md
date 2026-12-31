@@ -21,4 +21,4 @@ it, says what each step does and gives its SHA-256.
   not a known threat. Do not turn your antivirus off for it: open an issue with the name of the file and of the detection.
 - Windows may warn about `Install-Citrone.cmd` when it was downloaded with a browser, because it has no known publisher.
   Read it before you open it, and compare its SHA-256. VirusTotal's report on it, 2026-12-31:
-  [0 detections out of 62 engines](https://www.virustotal.com/gui/file/7ba94c6a6f572e745e88052d3f2ee49742a09048da13d0151756f346b515c53f).
+  [0 detections out of 62 engines](https://www.virustotal.com/gui/file/4f7d754a07734b2c42562fd16278eab94a0bab29dd1b38a755e31b708ebce55f).

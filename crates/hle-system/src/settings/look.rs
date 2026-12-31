@@ -689,7 +689,7 @@ fn view(s: &State) -> View {
                     let values: Vec<String> = o.values.iter().map(|v| super::extra::name(v.1).to_owned()).collect();
                     let off_on = o.values.len() == 2 && o.values.iter().all(|v| v.1.starts_with("menu.choice.o"));
                     Line::Row {
-                        label: t(&format!("look.start.{}.label", o.key)).to_owned(),
+                        label: super::extra::words(o, "label").to_owned(),
                         value: values[at].clone(),
                         control: if off_on { Control::Switch(o.values[at].0 == "1") } else { Control::Choice },
                         values,
@@ -836,8 +836,8 @@ fn view(s: &State) -> View {
                 notes.push(hle_core::i18n::format("look.start.fixed_by", &[&o.first.unwrap_or("")]));
             }
             (
-                t(&format!("look.start.{}.label", o.key)).to_owned(),
-                t(&format!("look.start.{}.about", o.key)).to_owned(),
+                super::extra::words(o, "label").to_owned(),
+                super::extra::words(o, "about").to_owned(),
                 o.values.iter().enumerate().map(|(j, v)| (super::extra::name(v.1).to_owned(), j == at)).collect(),
                 notes,
             )

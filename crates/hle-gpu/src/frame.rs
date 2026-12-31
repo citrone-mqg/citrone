@@ -4,7 +4,10 @@
 //! (origin, vblank, flip) happens once per tick, so two waits for the same
 //! kind never end on the same tick: the title polls the origin
 //! with "token on time-out" (starting its next frame at once) and is paced
-//! by a blocking wait for the flip before each present.
+//! by a blocking wait for the flip before each present. Some presents come
+//! without that wait (at a cap of 120, up to one in four at the title's own
+//! menu, which then showed 150 to 166 frames a second): the layer makes it
+//! for them ([`before_present`]), so a cap is never passed.
 //!
 //! shortcut: event offsets are ignored (every event is at the tick); tie
 //! the clock to presentation if a title paces by them.
@@ -20,6 +23,8 @@ use crate::object::{HRESULT, S_FALSE, S_OK, This};
 const TIMEOUT: HRESULT = S_FALSE;
 /// The frame-origin event: the one that starts frames and makes tokens.
 const ORIGIN: u32 = 0;
+/// The flip event: the one a present waits for.
+const FLIP: u32 = 2;
 /// Make the frame's token even if the wait times out (the title starts the
 /// frame early).
 const TOKEN_ON_TIMEOUT: u32 = 2;
@@ -118,6 +123,15 @@ fn start_clock(interval: Duration) {
     *clock() = Some(Clock { start: Instant::now(), interval, first });
 }
 
+/// The F10 menu's cap was lowered to `rate`: held from the next present on, without waiting for
+/// the title to apply its settings, which it does in a frame's work and not while it makes none.
+/// A higher cap waits for that apply ([`setting_rate`]): the title's own clock goes with it.
+pub fn lower_rate(rate: u32) {
+    if rate != 0 && SETTING_RATE.load(Ordering::Relaxed) > rate {
+        setting_rate(rate);
+    }
+}
+
 /// The title's settings applied a frame-rate cap of `rate` frames a second
 /// (`frame_rate`, field 0x660). The title keeps asking for a 60 Hz device
 /// clock whatever its cap, so a cap of 120 or 240 takes effect here: the
@@ -189,6 +203,32 @@ fn next_tick(kind: u32) -> (u64, Duration, Duration) {
         interval,
     )
 }
+/// The flip waits the title made since its last present, at most one kept: what
+/// [`before_present`] goes by.
+static FLIPS: AtomicU32 = AtomicU32::new(0);
+
+/// The title is about to present. One it has not waited for takes its tick of the clock here, as
+/// the title's own wait does: at once if that tick has passed (a frame that took longer), else at
+/// the tick. So there are never more presents than ticks, whatever the title does.
+pub(crate) fn before_present() {
+    if FLIPS.swap(0, Ordering::Relaxed) != 0 || REQUESTED_US.load(Ordering::Relaxed) == 0 {
+        return;
+    }
+    let (tick, wait) = own_tick(FLIP);
+    if !wait.is_zero() {
+        crate::framewaits::slept(wait.as_micros() as u64);
+        std::thread::sleep(wait);
+    }
+    last(FLIP).fetch_max(tick, Ordering::Relaxed);
+}
+
+/// The tick a blocking wait for `kind` ends on and how long until it: the one that passed since
+/// the last such wait ended, at once, or the next.
+fn own_tick(kind: u32) -> (u64, Duration) {
+    let (tick, wait, _) = next_tick(kind);
+    if tick > last(kind).load(Ordering::Relaxed) + 1 { (tick - 1, Duration::ZERO) } else { (tick, wait) }
+}
+
 /// Device method: blocks until the next tick (or the time-out); an origin
 /// wait then hands out the new frame's token. Other events keep the token
 /// the title passes. Ticks are absolute (start plus whole intervals), so
@@ -237,6 +277,9 @@ pub(crate) extern "system" fn wait(
     } else {
         std::thread::sleep(wait);
         last(kind).fetch_max(tick, Ordering::Relaxed);
+        if kind == FLIP {
+            FLIPS.store(1, Ordering::Relaxed);
+        }
         if even {
             // The begin kept on the even schedule when on time (the sleep's few hundred
             // microseconds over do not add up), moved to now when late.
@@ -298,7 +341,10 @@ pub(crate) extern "system" fn statistics(
 
 #[cfg(test)]
 mod rate_tests {
-    use super::rate_from;
+    use super::*;
+
+    /// The clock and its counts are the program's: one test at a time.
+    static ONE: Mutex<()> = Mutex::new(());
 
     /// The applied setting wins once there is one (the menu may have changed
     /// what `HLE_FRAME_RATE` started); before it, the variable.
@@ -312,5 +358,72 @@ mod rate_tests {
         assert_eq!(rate_from(0, Some("junk")), None);
         assert_eq!(rate_from(0, None), None);
         assert_eq!(rate_from(1000, None), Some(1000));
+    }
+
+    /// The title's own wait before a present, and then the present.
+    fn paced() {
+        wait(std::ptr::null_mut(), FLIP, u32::MAX, std::ptr::null(), 0, std::ptr::null_mut());
+        before_present();
+    }
+
+    /// The presents made in `time` when nothing but the clock holds them.
+    fn presents_in(time: Duration, mut present: impl FnMut(u32)) -> u32 {
+        let from = Instant::now();
+        let mut n = 0;
+        while from.elapsed() < time {
+            present(n);
+            n += 1;
+        }
+        n
+    }
+
+    /// Unlimited at the start, then a cap chosen in the F10 menu while the title runs, for every cap
+    /// there is: held at once, also for the presents the title makes without waiting.
+    #[test]
+    fn a_cap_chosen_while_the_title_runs_is_held_from_the_next_present_on() {
+        let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+        setting_rate(1000);
+        set_interval(std::ptr::null_mut(), std::ptr::null_mut(), 16_667, 1, 0);
+        assert_eq!(clock_interval(), Duration::from_millis(1));
+        paced();
+        // (A wait may end a little before its tick: the next one is then as much longer.)
+        let early = Duration::from_millis(1);
+        assert!(own_tick(FLIP).1 <= Duration::from_millis(1) + early, "unlimited is held by nothing slower than its clock");
+        let time = Duration::from_millis(400);
+        for cap in [240, 144, 120, 60] {
+            setting_rate(1000);
+            lower_rate(cap);
+            assert_eq!(target_fps(), cap);
+            let (interval, from) = (clock_interval(), Instant::now());
+            // (The title's own sixtieth is a rounded one.)
+            assert!(interval.abs_diff(Duration::from_secs(1) / cap) < Duration::from_micros(1));
+            // (Every third one unpaced, as the title's own menu has them. No count from below: a PC at
+            // work wakes a test late, which is no fault of the clock; it never asks for more than an interval.)
+            let n = presents_in(time, |i| {
+                if i % 3 == 2 { before_present() } else { paced() }
+                assert!(own_tick(FLIP).1 <= interval + early, "{cap}: a wait longer than the clock's interval");
+            });
+            let most = (from.elapsed().as_secs_f64() * f64::from(cap)).ceil() as u32 + 1;
+            assert!(n <= most, "{cap}: {n} presents, {most} at most");
+        }
+        // A higher one is the title's to apply: its own clock goes with it.
+        lower_rate(240);
+        assert_eq!(target_fps(), 60);
+        setting_rate(240);
+        assert_eq!(clock_interval(), Duration::from_secs(1) / 240);
+    }
+
+    /// A frame longer than the cap's interval is not held up: its tick has passed.
+    #[test]
+    fn a_frame_slower_than_the_cap_presents_at_once() {
+        let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+        setting_rate(120);
+        set_interval(std::ptr::null_mut(), std::ptr::null_mut(), 16_667, 1, 0);
+        paced();
+        for _ in 0..5 {
+            std::thread::sleep(Duration::from_millis(20));
+            assert_eq!(own_tick(FLIP).1, Duration::ZERO);
+            before_present();
+        }
     }
 }

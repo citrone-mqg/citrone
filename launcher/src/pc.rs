@@ -315,6 +315,18 @@ fn gpu_change(card: Option<u32>) -> Result<(), String> {
     Ok(())
 }
 
+/// The card Windows has for this copy's engines, given to the same ones of the copy it moves to (`place.rs`): Windows keeps
+/// it by the program's full path.
+pub(crate) fn card_follows(from: &Path, to: &Path) {
+    for exe in engines() {
+        let said = gpu_value(&exe);
+        let new = crate::place::followed(&exe, from, to);
+        if !said.is_empty() && new != exe && reg_write(GPU_KEY, &new.to_string_lossy(), &said).is_ok() {
+            let _ = reg_write(GPU_KEY, &exe.to_string_lossy(), "");
+        }
+    }
+}
+
 /// The graphics cards in this PC, the fast one first, each once.
 fn cards() -> Vec<String> {
     use windows::Win32::Graphics::Dxgi::*;
@@ -952,7 +964,7 @@ const DRIVER_MB: u64 = 3300;
 /// Who says where the cache folder is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum CacheBy {
-    /// `HLE_CACHE_DIR`, in the extra settings or in Windows: not moved from here.
+    /// `HLE_CACHE_DIR`, in the extra settings: not moved from here.
     Named,
     /// Moved here by the player.
     Moved,
@@ -960,12 +972,11 @@ enum CacheBy {
     Usual,
 }
 
-/// The cache folder as `launcher.ps1` finds it (`Get-CacheDir`): the extra settings', Windows', the one the
-/// player moved it to, the settings file's (from the repository's folder), else the usual one. One on a
-/// drive that is not here is passed over, but for the extra settings'.
+/// The cache folder as `launcher.ps1` finds it (`Get-CacheDir`): the extra settings', the one the player moved it
+/// to (when its drive is here), the settings file's (a relative one from the file's own folder), else the usual
+/// one. (Not `HLE_CACHE_DIR` in Windows' own environment: a start has none of it, `play.ps1`.)
 fn pick_cache_dir(
     more: Option<String>,
-    env: Option<String>,
     moved: Option<String>,
     file: Option<String>,
     usual: PathBuf,
@@ -973,9 +984,6 @@ fn pick_cache_dir(
 ) -> (PathBuf, CacheBy) {
     if let Some(d) = more {
         return (PathBuf::from(d), CacheBy::Named);
-    }
-    if let Some(d) = env.map(PathBuf::from).filter(|d| drive_there(d)) {
-        return (d, CacheBy::Named);
     }
     if let Some(d) = moved.map(PathBuf::from).filter(|d| drive_there(d)) {
         return (d, CacheBy::Moved);
@@ -989,40 +997,18 @@ fn usual_cache_dir() -> PathBuf {
 
 fn cache_dir() -> (PathBuf, CacheBy) {
     let s = settings();
-    let repo = paths().repo.clone().unwrap_or_default();
-    // The settings file, as the script takes it: the one picked, HLE_CONFIG, the repository's.
-    let config = [choice(&s, "Config"), std::env::var("HLE_CONFIG").unwrap_or_default(), repo.join("hle.toml").to_string_lossy().into_owned()]
-        .into_iter()
-        .map(|c| PathBuf::from(c.trim_matches('"')))
-        .find(|c| c.is_file());
-    let file = config
-        .and_then(|c| fs::read_to_string(c).ok())
-        .and_then(|t| toml_text(&t, "cache_dir"))
-        .map(|d| repo.join(d).to_string_lossy().into_owned());
+    // A relative one is in the settings file's own folder, as `play.ps1` takes it.
+    let file = crate::window::config_file(&choice(&s, "Config")).and_then(|c| {
+        let dir = crate::saves::toml_text(&fs::read_to_string(&c).ok()?, "cache_dir")?;
+        Some(c.parent()?.join(dir).to_string_lossy().into_owned())
+    });
     let more = more_value(&choice(&s, "More"), "HLE_CACHE_DIR").or_else(|| more_value(&choice(&s, "LabEngine"), "HLE_CACHE_DIR"));
-    let env = std::env::var("HLE_CACHE_DIR").ok().filter(|v| !v.is_empty());
-    pick_cache_dir(more, env, care::kept("CacheDir"), file, usual_cache_dir(), |d| root_of(d).is_some_and(|r| r.exists()))
+    pick_cache_dir(more, care::kept("CacheDir"), file, usual_cache_dir(), drive_there)
 }
 
-/// A text of hle.toml (`key = "..."`, with its escapes, or `key = '...'`, as written); `None` when it is
-/// not there or empty.
-fn toml_text(text: &str, key: &str) -> Option<String> {
-    text.lines().find_map(|l| {
-        let v = l.trim().strip_prefix(key)?.trim_start().strip_prefix('=')?.trim_start();
-        if let Some(raw) = v.strip_prefix('\'') {
-            return raw.split_once('\'').map(|(d, _)| d.to_owned());
-        }
-        let mut out = String::new();
-        let mut chars = v.strip_prefix('"')?.chars();
-        loop {
-            match chars.next()? {
-                '"' => return Some(out),
-                '\\' => out.push(chars.next()?),
-                c => out.push(c),
-            }
-        }
-    })
-    .filter(|d| !d.is_empty())
+/// Whether the drive of `path` is here now.
+pub(crate) fn drive_there(path: &Path) -> bool {
+    root_of(path).is_some_and(|r| r.exists())
 }
 
 /// The root of a path's drive (`D:\`).
@@ -1140,6 +1126,47 @@ fn disk_room() -> String {
 /// The caches are on their way to another disk.
 static MOVING: AtomicBool = AtomicBool::new(false);
 
+/// They are there, and the old ones are being taken away: closed now, the rest goes at the next opening ([`tidy`]).
+static CLEANING: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn cleaning() -> bool {
+    CLEANING.load(Ordering::Acquire)
+}
+
+/// What a move cut off half way left, of the caches or of Citrone, is being taken away ([`tidy`], `place::tidy`): a new
+/// move would fill the same folder.
+static TIDYING: AtomicBool = AtomicBool::new(false);
+
+/// Why a move has to wait for that.
+pub(crate) fn tidying() -> Option<&'static str> {
+    TIDYING.load(Ordering::Acquire).then_some("Not now: what a move cut off half way left is being taken away. Try again in a moment.")
+}
+
+/// At the opening, once: the half copies the last moves left, and a backup of the saves cut off half way, are taken
+/// away in the background, once the page is up with its words in its language.
+pub(crate) fn tidy_all() {
+    static DONE: AtomicBool = AtomicBool::new(false);
+    // (The page may be loaded again while a move runs: what is there then is that move's.)
+    if DONE.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    struct Done;
+    impl Drop for Done {
+        fn drop(&mut self) {
+            TIDYING.store(false, Ordering::Release);
+        }
+    }
+    let half = noted(HALF).is_some() || noted(OLD).is_some() || crate::place::half();
+    TIDYING.store(half, Ordering::Release);
+    thread::spawn(|| {
+        let _done = Done;
+        thread::sleep(Duration::from_secs(2));
+        crate::saves::tidy(&crate::saves::backups(&local_dir()));
+        crate::place::tidy();
+        tidy();
+    });
+}
+
 /// Why a start, an update or emptying the caches has to wait for this module's work; `None` when it has not.
 pub(crate) fn holds() -> Option<&'static str> {
     if crate::place::moving() {
@@ -1150,6 +1177,28 @@ pub(crate) fn holds() -> Option<&'static str> {
 
 /// The parts of the cache folder that are the engine's: nothing else in it is touched.
 const CACHE_PARTS: [&str; 4] = ["pipelines", "shaders", "images", "dstorage"];
+/// The folder a move of the caches is filling, and the one the last move took them from: kept until what is to go from
+/// there is gone.
+const HALF: &str = "CacheMoving";
+const OLD: &str = "CacheOld";
+
+fn noted(key: &str) -> Option<PathBuf> {
+    care::kept(key).filter(|k| !k.is_empty()).map(PathBuf::from)
+}
+
+fn parts_in(dir: &Path) -> bool {
+    CACHE_PARTS.iter().any(|p| fs::symlink_metadata(dir.join(p)).is_ok())
+}
+
+/// Takes the engine's parts out of a cache folder that is not in use, and the folder with nothing else in it; whether
+/// none is left.
+fn take_out(dir: &Path) -> bool {
+    for part in CACHE_PARTS {
+        let _ = fs::remove_dir_all(dir.join(part));
+    }
+    let _ = fs::remove_dir(dir);
+    !parts_in(dir)
+}
 /// The folder made in the one the player picks.
 const CACHE_NAME: &str = "citrone-cache";
 
@@ -1162,7 +1211,7 @@ fn cache_move() {
         return send(error("The cache folder is set by HLE_CACHE_DIR: change it there."));
     }
     later_run(|hwnd| {
-        if let Some(to) = care::ask_folder(hwnd, "Where to keep the caches") {
+        if let Some(to) = care::ask_folder(hwnd, if crate::window::it() { "Dove tenere le cache" } else { "Where to keep the caches" }) {
             in_the_background(move || move_caches(&to));
         }
     });
@@ -1174,7 +1223,7 @@ fn move_waits() -> Option<&'static str> {
     } else if crate::window::files_busy() {
         Some("Not now: the caches are being emptied, or an update is running.")
     } else {
-        holds()
+        tidying().or_else(holds)
     }
 }
 
@@ -1199,7 +1248,7 @@ fn move_to(picked: &Path, from: &Path) -> Result<PathBuf, String> {
         return Err("Not inside the game's folder: pick another one.".to_owned());
     }
     // What a move cut off half way (the PC turned off) left there is ours, as is the usual folder.
-    let ours = same_path(&to, &usual_cache_dir()) || care::kept("CacheMoving").is_some_and(|k| same_path(Path::new(&k), &to));
+    let ours = same_path(&to, &usual_cache_dir()) || [HALF, OLD].iter().any(|k| noted(k).is_some_and(|d| same_path(&d, &to)));
     if !ours && fs::read_dir(&to).is_ok_and(|mut d| d.next().is_some()) {
         return Err(format!("There is already a folder named {CACHE_NAME} there with something in it: pick another one."));
     }
@@ -1243,7 +1292,10 @@ fn move_caches(picked: &Path) {
         Some(why) => Err(why.to_owned()),
         None => {
             care::job(MOVE_JOB, MOVE_NAME, None, "Counting what there is to move", true, false, false);
-            care::keep("CacheMoving", &to.to_string_lossy());
+            care::keep(HALF, &to.to_string_lossy());
+            if noted(OLD).is_some_and(|d| same_path(&d, &to)) {
+                care::keep(OLD, "");
+            }
             let mut said = Instant::now();
             let tell = |done: u64, all: u64, bytes: u64| {
                 if said.elapsed() >= Duration::from_millis(300) {
@@ -1255,14 +1307,22 @@ fn move_caches(picked: &Path) {
             copy_caches(&from, &to, &|| care::cancelled(MOVE_JOB), tell)
         }
     };
-    care::keep("CacheMoving", "");
+    // (What could not be taken away again, its disk gone off or a file of it open, stays written down: `tidy`.)
+    if how.is_ok() || (waits.is_none() && !parts_in(&to) && drive_there(&to)) {
+        care::keep(HALF, "");
+    }
     let (ok, text) = match how {
         Ok(copied) => {
             care::keep("CacheDir", &if same_path(&to, &usual_cache_dir()) { String::new() } else { to.to_string_lossy().into_owned() });
             // Used from there only if the next look finds it there: else the old ones are what counts.
             if same_path(&cache_dir().0, &to) {
+                care::keep(OLD, &from.to_string_lossy());
+                CLEANING.store(true, Ordering::Release);
                 care::job(MOVE_JOB, MOVE_NAME, Some(99), "Removing the old ones", false, false, false);
-                if copied.remove(&from) {
+                let all = copied.remove(&from);
+                CLEANING.store(false, Ordering::Release);
+                if all {
+                    care::keep(OLD, "");
                     (true, "Moved: the next start uses them from there.")
                 } else {
                     (true, "Moved. Some of the old files are still there: a program had them open.")
@@ -1283,6 +1343,33 @@ fn move_caches(picked: &Path) {
     care::job(MOVE_JOB, MOVE_NAME, ok.then_some(100), text, false, true, ok);
     send(crate::window::caches_now());
     send(disk_room());
+}
+
+/// What a move of the caches cut off (the window closed, the PC turned off) left: half of them in the new folder, the
+/// caches being where they were; or, once they were moved, the rest of the old ones. Taken away at the next opening, or
+/// at a later one while its disk is not here or a program has a file open.
+fn tidy() {
+    let used = cache_dir().0;
+    if let Some(half) = noted(HALF) {
+        // Never the folder in use, nor a folder that is not the one a move makes.
+        let ours = half.file_name().is_some_and(|n| n == CACHE_NAME) && !same_path(&half, &used) && half.is_dir();
+        let went = ours && take_out(&half);
+        if went {
+            send(error("The move of the caches was cut off: they are where they were, and its half copy was taken away."));
+        }
+        if drive_there(&half) && (went || !ours) {
+            care::keep(HALF, "");
+        }
+    }
+    // (In use again while the disk they were moved to is not here: they stay.)
+    if let Some(old) = noted(OLD)
+        && !same_path(&old, &used)
+        && drive_there(&old)
+        && !game_runs()
+        && take_out(&old)
+    {
+        care::keep(OLD, "");
+    }
 }
 
 /// What a move copied, by the names from the cache folder: the files, and the folders with their times.
@@ -1517,17 +1604,13 @@ mod tests {
     fn the_cache_folder_is_found_as_the_script_finds_it() {
         let s = |v: &str| Some(v.to_owned());
         let usual = || PathBuf::from(r"C:\local\hle\cache");
-        let pick = |more, env, moved, file| pick_cache_dir(more, env, moved, file, usual(), |d| !d.starts_with(r"X:\"));
-        assert_eq!(pick(None, None, None, None), (usual(), CacheBy::Usual));
-        assert_eq!(pick(None, None, None, s(r"E:\f")), (PathBuf::from(r"E:\f"), CacheBy::Usual));
-        assert_eq!(pick(None, None, s(r"D:\m"), s(r"E:\f")), (PathBuf::from(r"D:\m"), CacheBy::Moved));
+        let pick = |more, moved, file| pick_cache_dir(more, moved, file, usual(), |d| !d.starts_with(r"X:\"));
+        assert_eq!(pick(None, None, None), (usual(), CacheBy::Usual));
+        assert_eq!(pick(None, None, s(r"E:\f")), (PathBuf::from(r"E:\f"), CacheBy::Usual));
+        assert_eq!(pick(None, s(r"D:\m"), s(r"E:\f")), (PathBuf::from(r"D:\m"), CacheBy::Moved));
         // Its disk is not here now: as before it was moved.
-        assert_eq!(pick(None, None, s(r"X:\m"), None), (usual(), CacheBy::Usual));
-        assert_eq!(pick(None, s(r"D:\e"), s(r"D:\m"), None), (PathBuf::from(r"D:\e"), CacheBy::Named));
-        assert_eq!(pick(s(r"X:\t"), s(r"D:\e"), None, None), (PathBuf::from(r"X:\t"), CacheBy::Named));
-        assert_eq!(toml_text("[paths]\ncache_dir = 'D:\\a b' # x\n", "cache_dir").as_deref(), Some(r"D:\a b"));
-        assert_eq!(toml_text("cache_dir=\"D:\\\\a\"\n", "cache_dir").as_deref(), Some(r"D:\a"));
-        assert_eq!(toml_text("# cache_dir = 'x'\ncache_dirs = 'x'\n", "cache_dir"), None);
+        assert_eq!(pick(None, s(r"X:\m"), None), (usual(), CacheBy::Usual));
+        assert_eq!(pick(s(r"X:\t"), s(r"D:\m"), None), (PathBuf::from(r"X:\t"), CacheBy::Named));
         assert_eq!(drive_of(Path::new(r"d:\a\b")), "D:");
         assert!(same_path(Path::new(r"D:\A\"), Path::new(r"d:\a")));
     }
@@ -1564,6 +1647,9 @@ mod tests {
         assert!(!from.join("pipelines").exists() && !from.join("shaders").exists());
         assert!(from.join("somebody-elses.txt").is_file());
         assert!(copy_caches(&from, &root.join("other"), &|| false, |_, _, _| {}).is_err(), "no caches there");
+        // What a cut off move left goes whole, and nothing that is not the engine's.
+        assert!(parts_in(&to) && take_out(&to) && !to.exists());
+        assert!(take_out(&from) && from.join("somebody-elses.txt").is_file());
         let _ = fs::remove_dir_all(&root);
     }
 

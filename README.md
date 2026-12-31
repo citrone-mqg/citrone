@@ -3,7 +3,7 @@
 <p align="center">
 <a href="https://github.com/citrone-mqg/citrone/releases/latest"><img src="docs/images/badge-version.svg" alt="Latest version"></a>
 <a href="LICENSE"><img src="docs/images/badge-license.svg" alt="License: GPL-3.0-or-later"></a>
-<a href="https://www.virustotal.com/gui/file/7ba94c6a6f572e745e88052d3f2ee49742a09048da13d0151756f346b515c53f"><img src="docs/images/badge-antivirus.svg" alt="Antivirus: 0 detections out of 62"></a>
+<a href="https://www.virustotal.com/gui/file/4f7d754a07734b2c42562fd16278eab94a0bab29dd1b38a755e31b708ebce55f"><img src="docs/images/badge-antivirus.svg" alt="Antivirus: 0 detections out of 62"></a>
 <a href="#install"><img src="docs/images/badge-source.svg" alt="Downloads: source only"></a>
 </p>
 
@@ -104,7 +104,7 @@ Citrone stands on an open-source project and on the work of its community ([Orig
 - A counter on **F9** in three sizes, with the card's memory and the last minute's frames. Generated frames are never added in.
 - Italian everywhere.
 
-2,265 automated tests passed on this version (2026-12-31).
+2,335 automated tests passed on this version (2026-12-31).
 
 ## Install
 
@@ -130,8 +130,8 @@ three to five minutes; processors with fewer cores take longer. If the build sto
 
 | Step | What happens | Where it comes from | What checks it |
 |---|---|---|---|
-| 1 | It lists what is missing and what it will do, and asks | your PC | you |
-| 2 | It installs the build tools that are missing: Git, Rust, Microsoft's C++ tools with the Windows SDK | their makers, through `winget`, Microsoft's package manager, which shows their terms | `winget` compares each download's SHA-256 |
+| 1 | It lists what is missing and what it will do, and asks. A folder with other things in it, or a drive with less than 2 GB free, stops it there | your PC | you |
+| 2 | It installs what is missing: Git, Rust, Microsoft's C++ tools with the Windows SDK, and WebView2 (it shows the launcher's page) where Windows does not have it | their makers, through `winget`, Microsoft's package manager, which shows their terms | `winget` compares each download's SHA-256 |
 | 3 | It downloads this source code into `%LOCALAPPDATA%\Programs\Citrone`, or the folder you picked | this repository, over https | Git's own hashes |
 | 4 | It builds the engine and the launcher there | the libraries of `Cargo.lock`, from crates.io | cargo compares each library's SHA-256 with the one in `Cargo.lock` |
 | 5 | It makes the desktop shortcut and opens the launcher | your PC | |
@@ -155,7 +155,7 @@ rem  Install-Citrone.cmd -- installs Citrone by building it on this PC from its 
 rem
 rem  This is a text file: open it with Notepad and read it, everything it does is below, in this order.
 rem    1. says what it is about to do and asks: nothing happens before you press Y
-rem    2. gets the build tools that are missing with winget, Microsoft's own package manager
+rem    2. gets the build tools and WebView2, if they are missing, with winget, Microsoft's own package manager
 rem    3. downloads the source code with Git, into %LOCALAPPDATA%\Programs\Citrone
 rem    4. builds it here with cargo (--locked: each library must match the SHA-256 kept in Cargo.lock)
 rem    5. makes a desktop shortcut and opens the launcher (its Settings move it or uninstall it)
@@ -165,7 +165,7 @@ setlocal EnableExtensions DisableDelayedExpansion
 title Citrone
 set "SOURCE=https://github.com/citrone-mqg/citrone"
 set "DEST=%LOCALAPPDATA%\Programs\Citrone"
-if not "%~1"=="" set "DEST=%~f1"
+if not "%~1"=="" for %%p in ("%~1\.") do set "DEST=%%~fp"
 set "PF86=%ProgramFiles(x86)%"
 set "PATH=%PATH%;%ProgramFiles%\Git\cmd;%LOCALAPPDATA%\Programs\Git\cmd;%USERPROFILE%\.cargo\bin"
 
@@ -174,6 +174,9 @@ rem  --- Already installed: only opened. It updates itself from its Update page.
 set "EXE=%DEST%\target\release\hle-launcher.exe"
 set "ENGINE=%DEST%\target\release\hle.exe"
 if exist "%EXE%" if exist "%ENGINE%" goto open
+rem  A build that was cut short is taken up again. Half a download, or a folder with other things in it, is left alone.
+if exist "%DEST%\.git" if not exist "%DEST%\launcher\Cargo.toml" goto half
+if not exist "%DEST%\.git" for /f "delims=" %%x in ('dir /b /a "%DEST%" 2^>nul') do goto half
 
 rem  --- 1. What is missing, what will happen, and the question.
 call :look
@@ -182,10 +185,12 @@ echo   Citrone will be built on this PC from its source code.
 echo.
 echo     Source code   %SOURCE%
 for %%p in ("%DEST%") do echo     Folder        %%~p
+echo     Room          about 2 GB on that drive
 if defined NO_GIT  echo     To install    Git                     (winget: Git.Git)
 if defined NO_RUST echo     To install    Rust                    (winget: Rustlang.Rustup)
 if defined NO_CPP  echo     To install    Microsoft C++ tools     (winget: Microsoft.VisualStudio.2022.BuildTools)
 if defined NO_CPP  echo                   Several GB. Windows asks for permission: it is Microsoft's installer.
+if defined NO_WEB  echo     To install    Microsoft WebView2      (winget: Microsoft.EdgeWebView2Runtime)
 echo.
 echo   Nothing has been changed so far.
 echo.
@@ -193,23 +198,24 @@ choice /C YNF /N /M "  Go on? [Y] yes  [N] no  [F] another folder "
 if errorlevel 3 goto folder
 if errorlevel 2 goto stopped
 if not errorlevel 1 goto stopped
+if not exist "%DEST%\.git" powershell -NoProfile -Command "try { $room = (New-Object IO.DriveInfo ([IO.Path]::GetPathRoot($env:DEST))).AvailableFreeSpace } catch { }; if ($null -ne $room -and $room -lt 2GB) { exit 1 } else { exit 0 }" || goto noroom
 
 rem  --- 2. The tools that are missing, from their makers. winget checks each download's SHA-256.
-if not defined NO_GIT if not defined NO_RUST if not defined NO_CPP goto code
+if not defined NO_GIT if not defined NO_RUST if not defined NO_CPP if not defined NO_WEB goto code
 where winget >nul 2>&1 || goto nowinget
 if defined NO_GIT  winget install --exact --id Git.Git --source winget
 if defined NO_RUST winget install --exact --id Rustlang.Rustup --source winget
 if defined NO_CPP  winget install --exact --id Microsoft.VisualStudio.2022.BuildTools --source winget --override "--passive --wait --norestart --add Microsoft.VisualStudio.Component.VC.Tools.x86.x64 --add Microsoft.VisualStudio.Component.Windows11SDK.26100"
+if defined NO_WEB  winget install --exact --id Microsoft.EdgeWebView2Runtime --source winget
 call :look
 if defined NO_GIT  goto notools
 if defined NO_RUST goto notools
 if defined NO_CPP  goto notools
 
-rem  --- 3. The source code. A build that was cut short is taken up again; half a download is not.
+rem  --- 3. The source code.
 :code
 echo.
 echo   Downloading the source code
-if exist "%DEST%\.git" if not exist "%DEST%\launcher\Cargo.toml" goto half
 if exist "%DEST%\.git" goto build
 git clone --branch main --single-branch "%SOURCE%" "%DEST%"
 if errorlevel 1 goto failed
@@ -252,15 +258,19 @@ for %%p in ("%PICK%\.") do if /i "%%~nxp"=="Citrone" (set "DEST=%%~fp") else set
 for %%p in ("%DEST%") do set "DEST=%%~fp"
 goto place
 
-rem  --- What this PC lacks: NO_GIT, NO_RUST, NO_CPP (the 64-bit C++ tools, and a Windows SDK with dxc).
+rem  --- What this PC lacks: NO_GIT, NO_RUST, NO_CPP (the 64-bit C++ tools, and a Windows SDK with dxc), NO_WEB
+rem  (WebView2, which shows the launcher's page: Windows 11 has it, some Windows 10 do not).
 :look
 set "NO_GIT="
 set "NO_RUST="
 set "NO_CPP=1"
+set "NO_WEB="
+set "WEB=Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
 where git >nul 2>&1 || set "NO_GIT=1"
 where rustup >nul 2>&1 || set "NO_RUST=1"
 for /f "usebackq delims=" %%i in (`"%PF86%\Microsoft Visual Studio\Installer\vswhere.exe" -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath 2^>nul`) do set "NO_CPP="
 dir /b /s "%PF86%\Windows Kits\10\bin\dxc.exe" >nul 2>&1 || set "NO_CPP=1"
+reg query "HKLM\SOFTWARE\WOW6432Node\%WEB%" /v pv >nul 2>&1 || reg query "HKCU\Software\%WEB%" /v pv >nul 2>&1 || set "NO_WEB=1"
 exit /b 0
 
 :nowinget
@@ -269,6 +279,7 @@ echo   winget is not on this PC. Get "App Installer" from the Microsoft Store, o
 if defined NO_GIT  echo     Git                  https://git-scm.com/download/win
 if defined NO_RUST echo     Rust                 https://rustup.rs
 if defined NO_CPP  echo     Microsoft C++ tools  https://visualstudio.microsoft.com/visual-cpp-build-tools/
+if defined NO_WEB  echo     Microsoft WebView2   https://developer.microsoft.com/microsoft-edge/webview2/
 goto stopped
 
 :notools
@@ -282,6 +293,16 @@ echo.
 echo   This folder holds a download that did not finish, or something else that is not Citrone:
 for %%p in ("%DEST%") do echo   %%~p
 echo   Look inside. If it is an unfinished download, delete it and open this file again. If not, choose another folder.
+echo.
+choice /C FN /N /M "  [F] another folder  [N] stop "
+if errorlevel 2 goto stopped
+if not errorlevel 1 goto stopped
+goto folder
+
+:noroom
+echo.
+echo   Too little room on that drive: the source code and the build take about 2 GB. Make some room, or open
+echo   this file again and press F to install on another drive. Nothing has been changed.
 goto stopped
 
 :failed
@@ -301,14 +322,14 @@ exit /b 1
 **Check the file you downloaded.** Its SHA-256 has to be this one:
 
 ```text
-  SHA-256  7ba94c6a6f572e745e88052d3f2ee49742a09048da13d0151756f346b515c53f
+  SHA-256  4f7d754a07734b2c42562fd16278eab94a0bab29dd1b38a755e31b708ebce55f
 ```
 
 ```powershell
 Get-FileHash "$env:TEMP\Install-Citrone.cmd"
 ```
 
-VirusTotal's report on this very file, 2026-12-31: [0 detections out of 62 engines](https://www.virustotal.com/gui/file/7ba94c6a6f572e745e88052d3f2ee49742a09048da13d0151756f346b515c53f).
+VirusTotal's report on this very file, 2026-12-31: [0 detections out of 62 engines](https://www.virustotal.com/gui/file/4f7d754a07734b2c42562fd16278eab94a0bab29dd1b38a755e31b708ebce55f).
 
 **Check the source.** Everything that is built is in this repository. The commit your copy was built
 from is in the launcher's **Update** page and on the first lines of the log.

@@ -166,6 +166,7 @@ function careRepaired(m) {
     const mods = S.Mods;
     clearTimeout(saveTimer);
     saveTimer = 0;
+    saveOwed = false;
     S = parseChoices(m.settings);
     setLang(S.LauncherLanguage);
     if (!undo && m.what === 'nomods' && S.Mods !== mods) undo = [{ key: 'Mods', from: mods, to: S.Mods }];
@@ -217,7 +218,7 @@ function careFixes(crash) {
   const mods = last && last.report && last.report.mods;
   if (S.Mods !== 'off' && !(crash && Array.isArray(mods) && !mods.length)) out.push({ what: 'nomods', title: 'Without mods', text: 'Turns them off for the next starts. Their files stay.', label: 'Turn mods off', click: () => careRepair('nomods') });
   out.push({ what: 'cache', title: 'Fresh shader cache', text: 'For wrong colours, or a stop at the same place. The next start is a long one.', label: 'Empty it',
-    click: () => ask('Empty the shader cache? The next start makes it again: a few minutes at the menu.', 'Empty it', 'Not now', () => careRepair('cache')) });
+    click: () => ask('Empty the shader cache? The next start makes it again, as the first one did: about half an hour at the menu.', 'Empty it', 'Not now', () => careRepair('cache')) });
   return out;
 }
 function careFixButton(f) {
@@ -235,7 +236,7 @@ function careMemory() {
 function careMemoryDone() { return !!(propDone && last && propDone.log === propKey() && careMemory()); }
 // The one thing to lower first when the card's memory ran out, as the presets see the cards: High world
 // detail wants 14 GB; then the textures, then the size the game draws at. Locked ones stay.
-const careDown = (k, list) => { const i = list.indexOf(S[k]); return !locks.has(k) && i >= 0 && i + 1 < list.length ? { k, from: S[k], to: list[i + 1] } : null; };
+const careDown = (k, list) => { const i = list.indexOf(presetReal(k)); return !locks.has(k) && i >= 0 && i + 1 < list.length ? { k, from: S[k], to: list[i + 1] } : null; };
 function careLower(mb) {
   const world = careDown('Console', ['series-x', 'series-s']);
   return (mb && mb < 13.5 * 1024 && world) || careDown('TextureDetail', ['full', '1', '2']) || world || careDown('Fsr', ['native', 'quality', 'balanced', 'performance']);
@@ -310,10 +311,10 @@ matchBody = (own => () => careMatch(own()))(matchBody);
 // ---------------------------------------------------------------------------------------------
 // The one small line on Home's card: what the last match ran out of, a message to everyone, or what is new.
 let careShut = {};
-try { careShut = JSON.parse(localStorage.getItem('hle-care-shut') || '{}') || {}; } catch (e) { careShut = {}; }
+try { careShut = JSON.parse(store.getItem('hle-care-shut') || '{}') || {}; } catch (e) { careShut = {}; }
 function careShutNow(what, v) {
   careShut[what] = v;
-  try { localStorage.setItem('hle-care-shut', JSON.stringify(careShut)); } catch (e) { /* this window only */ }
+  store.setItem('hle-care-shut', JSON.stringify(careShut));
   render();
 }
 function careWord() { return upd && typeof upd.note === 'string' ? upd.note.trim().slice(0, 600) : ''; }
@@ -475,7 +476,7 @@ function careFailed() {
 // The update page of a ready-made copy: one card that says where you are and has the one button for it.
 function careUpdates(u) {
   const busy = !!updRun, skipped = careSkipped(), fresh = !!u && u.state === 'available', mine = (u && u.head) || (init && init.version) || '';
-  const shut = run || (u && u.running) ? 'Close the game first.' : '';
+  const shut = updateWhy();
   const failed = !busy && !!updDone && updDone.code !== 0 && !updDone.engine, going = busy && !updRun.engine;
   const good = u && ['current', 'ahead'].includes(u.state);
   const head = going && careGoing === 'back' && carePrev ? L(`Going back to ${carePrev.version}`, `Ritorno alla ${carePrev.version}`) : going && fresh ? L(`Getting ${careVersion(u)}`, `Prendo la ${careVersion(u)}`) : updChecking ? 'Looking for a new version' : updError ? 'Not checked' : !u ? 'Not checked yet' : fresh ? (skipped ? L(`You skipped ${careVersion(u)}`, `Hai saltato la ${careVersion(u)}`) : L(`${careVersion(u)} is out`, `È uscita la ${careVersion(u)}`)) : good ? 'You have the newest' : u.text;
@@ -486,14 +487,19 @@ function careUpdates(u) {
     h('div', { class: 'card pane care-update', id: 'care-update' },
       h('div', { class: 'care-top' }, h('div', { class: 't' }, h('h2', { id: 'update-state', class: 'disp' + (fresh && !skipped && !going ? ' new' : '') }, head), sub ? h('p', { class: 'lead' }, sub) : null),
         going ? null : h('div', { class: 'btnrow' },
-          fresh ? h('button', { class: skipped ? 'ghost' : 'primary', id: 'update-now', disabled: !u.canUpdate || busy || !!run || !!u.running, title: shut || null, onclick: careUpdateGo }, failed && careGoing === 'update' ? 'Try again' : 'Update now') : null,
-          fresh && careSkips && !busy ? h('button', { class: 'ghost', id: 'care-skip', onclick: () => careSkipNow(skipped ? '' : u.latest) }, skipped ? 'Offer it again' : 'Skip this version') : null,
+          fresh ? h('button', { class: skipped ? 'ghost' : 'primary', id: 'update-now', disabled: !u.canUpdate || busy || !!shut, title: shut || null, onclick: careUpdateGo }, failed && careGoing === 'update' ? 'Try again' : 'Update now') : null,
+          careSkipButton(u, busy),
           h('button', { class: 'ghost', id: 'update-check', disabled: updChecking || busy, onclick: checkUpdates }, updChecking ? 'Checking\u2026' : 'Check again'))),
       progressPane(), shut && fresh && !busy ? h('div', { class: 'note', style: 'color:var(--warn)' }, shut) : null,
       fresh && !busy && !skipped && !failed ? careKeeps(u, true) : null,
       !busy && Array.isArray(u && u.needs) ? u.needs.filter(n => !n.ok).map(n => careStrip('warn', null, n.name, n.fix)) : null,
       u && u.source && !busy && !failed ? h('div', { class: 'note' }, L(`Updates come from ${u.source}.`, `Gli aggiornamenti arrivano da ${u.source}.`)) : null,
       careBackLine(busy))];
+}
+function careSkipButton(u, busy) {
+  if (!u || u.state !== 'available' || !careSkips || busy) return null;
+  const skipped = careSkipped();
+  return h('button', { class: 'ghost', id: 'care-skip', onclick: () => careSkipNow(skipped ? '' : u.latest) }, skipped ? 'Offer it again' : 'Skip this version');
 }
 function careBackLine(busy) {
   if (!carePrev || !carePrev.version || busy) return null;

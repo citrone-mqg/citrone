@@ -65,14 +65,19 @@ pub(crate) fn card_family(vendor: u32, name: &str) -> (&'static str, bool) {
             (!d.is_empty()).then(|| (d.parse::<u32>().unwrap_or(0), d.len()))
         })
     };
+    // The workstation cards: `PRO W7900`, `PRO W6800`, `AI PRO R9700`.
+    let pro = words.iter().any(|w| w == "PRO").then(|| {
+        let number = |w: &String| w.strip_prefix(['W', 'R'])?.get(..4)?.parse::<u32>().ok();
+        words.iter().find_map(number)
+    });
     match vendor {
-        0x1002 => match after("RX") {
+        0x1002 => match after("RX").or(pro.flatten().map(|n| (n, 4))) {
             Some((n, 4)) if n >= 9000 => ("RDNA 4", true),
             Some((n, 4)) if n >= 7000 => ("RDNA 3", true),
             Some((n, 4)) if n >= 6000 => ("RDNA 2", true),
             Some((n, 4)) if n >= 5000 => ("RDNA 1", false),
             Some((_, 3)) => ("GCN", false),
-            _ if words.iter().any(|w| w == "VEGA") => ("GCN", false),
+            _ if words.iter().any(|w| w == "VEGA" || w == "VII" || w.starts_with("WX")) => ("GCN", false),
             _ if words.iter().any(|w| w == "RADEON") => ("Radeon iGPU", false),
             _ => ("", false),
         },
@@ -502,6 +507,12 @@ mod family_tests {
         assert_eq!(amd("Radeon RX 580 Series"), ("GCN", false));
         assert_eq!(amd("Radeon RX Vega 56"), ("GCN", false));
         assert_eq!(amd("AMD Radeon(TM) Graphics"), ("Radeon iGPU", false));
+        assert_eq!(amd("AMD Radeon PRO W7900"), ("RDNA 3", true));
+        assert_eq!(amd("AMD Radeon PRO W6800"), ("RDNA 2", true));
+        assert_eq!(amd("AMD Radeon AI PRO R9700"), ("RDNA 4", true));
+        assert_eq!(amd("AMD Radeon Pro W5700"), ("RDNA 1", false));
+        assert_eq!(amd("Radeon Pro WX 7100 Graphics"), ("GCN", false));
+        assert_eq!(amd("AMD Radeon VII"), ("GCN", false));
         let nv = |n| card_family(0x10de, n);
         assert_eq!(nv("NVIDIA GeForce RTX 3060"), ("RTX 30", true));
         assert_eq!(nv("NVIDIA GeForce RTX 4090 Laptop GPU"), ("RTX 40", true));

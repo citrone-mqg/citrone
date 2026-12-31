@@ -299,19 +299,18 @@ fn mod_pick(hwnd: HWND, what: &str) {
     if game_runs() {
         return send(error("Not while the game runs: close it first."));
     }
+    let it = crate::window::it();
     let zip = match what {
         "zip" => true,
         "folder" => false,
         _ => {
-            // SAFETY: a modal box over this window, with fixed strings.
-            let said = unsafe {
-                MessageBoxW(
-                    Some(hwnd),
-                    w!("Is the mod in a zip file?\n\nYes: pick the zip.\nNo: pick the mod's folder."),
-                    w!("Add a mod"),
-                    MB_YESNOCANCEL | MB_ICONQUESTION,
-                )
+            let (text, title) = if it {
+                (w!("La mod è in un file zip?\n\nSì: scegli lo zip.\nNo: scegli la cartella della mod."), w!("Aggiungi una mod"))
+            } else {
+                (w!("Is the mod in a zip file?\n\nYes: pick the zip.\nNo: pick the mod's folder."), w!("Add a mod"))
             };
+            // SAFETY: a modal box over this window, with fixed strings.
+            let said = unsafe { MessageBoxW(Some(hwnd), text, title, MB_YESNOCANCEL | MB_ICONQUESTION) };
             if said != IDYES && said != IDNO {
                 return;
             }
@@ -319,9 +318,10 @@ fn mod_pick(hwnd: HWND, what: &str) {
         }
     };
     let from = if zip {
-        crate::care::ask_file(hwnd, "Pick the mod's zip", "Zip files (*.zip)", "*.zip")
+        let (title, kind) = if it { ("Scegli lo zip della mod", "File zip (*.zip)") } else { ("Pick the mod's zip", "Zip files (*.zip)") };
+        crate::care::ask_file(hwnd, title, kind, "*.zip")
     } else {
-        crate::care::ask_folder(hwnd, "Pick the mod's folder")
+        crate::care::ask_folder(hwnd, if it { "Scegli la cartella della mod" } else { "Pick the mod's folder" })
     };
     if let Some(from) = from {
         mod_add(vec![from]);

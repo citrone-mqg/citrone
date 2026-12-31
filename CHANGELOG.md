@@ -3,6 +3,27 @@
 What is new, in broad lines, newest first. The launcher's Updates shows the versions here that the copy it
 updates has not got yet. Each version is a `## ` line (date and name) with `- ` lines under it.
 
+## 2026-12-31 1.0.2 What you change in the game stays
+
+- **F10 and the launcher agree.** What you change in the game is kept, and the launcher shows it when you come back, with a way back. Before, the launcher's own choice returned at the next start. What can change at once does; the few options that need a restart say so, and are kept too.
+- **Frame rate.** A limit picked in the game works at once, however the game was started. Before, after a start with no limit it did nothing until the next one. The steps are 30, 60, 120, 144, 240 and no limit, the same in F10 and in the launcher. A saved 40 becomes 60.
+- **The first preparation of the shaders.** On Automatic it uses more of the processor while there is free memory, up to 24 threads, and gives them back when memory runs short. Before, a PC with plenty of both could be held to a few.
+- The counter chosen in F10 is the one of the next starts too; F9 changes it for the game in hand alone. A sharpness of your own, one that is not among the steps, comes back when you leave a picture style, in a later match too.
+- **The launcher, checked from top to bottom**: more than eighty things put right. The main ones are the next ten.
+- On a PC with a short page file, "Start anyway" starts the game. Before, the same question came back at every click, and Play never started it.
+- The launcher remembers what you did in its pages after it is closed: the settings you locked, a suggestion you hid, the news already read. Before, it forgot them each time.
+- Mouse sensitivity, inverted Y, the camera in a car and driving with the keyboard: what you choose in the launcher is what the game uses.
+- A preset pressed before the first match is applied whole, Reset to defaults on Graphics resets every row, and a change made just before closing the window is no longer lost.
+- Saves are never restored or copied while the game is open, a backup that was cut short is not offered as a good one, and the undo of a slot change goes away once you have played on.
+- A move of Citrone or of its caches that is cut short, by a disk unplugged or the PC switched off, is put in order at a later opening, and no half copy stays behind.
+- An update looks for room first, ends by itself when the download stands still, and leaves a launcher that opens if the PC is switched off half-way. Going back to the version before, and skipping one, are there in every installed copy.
+- A match that ended badly while the launcher was closed is read and explained the next time it opens.
+- Citrone works from a folder with square brackets in its name, and says so when the disk with your saves is not connected.
+- Dialogs hold the keyboard and the pad, and one Escape closes one thing.
+- **Italian**: every option, explanation, warning and message of the launcher, and the windows it opens.
+- **Install-Citrone.cmd** leaves alone a folder with other things in it, looks for room before it starts, and gets the WebView2 runtime where Windows does not have it.
+- Settings, saves, shaders and pipelines already made stay as they are.
+
 ## 2026-12-31 1.0.1 A face of its own
 
 - A new look everywhere, one palette, graphite and citron, and a logo: a lemon that drinks itself through a red straw. It is on the launcher, the game's window, the F9 panel, the F10 menu and the panel that prepares the shaders.

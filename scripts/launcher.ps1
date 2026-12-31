@@ -106,6 +106,7 @@ param(
     [switch]$EngineOnly,
     [switch]$Rollback,
     [string]$Built = '',
+    [switch]$FromWindow,
     [switch]$ScreenCheck,
     [string]$Screens = ''
 )
@@ -113,7 +114,7 @@ $ErrorActionPreference = 'Stop'
 # Numbers and times in English, whatever the PC's language.
 $en = [Globalization.CultureInfo]::InvariantCulture
 $self = $PSCommandPath
-$repo = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
+$repo = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
 $play = Join-Path $PSScriptRoot 'play.ps1'
 $kept = Join-Path $env:LOCALAPPDATA 'hle'
 $keptChoices = Join-Path $kept 'launcher.ini'
@@ -138,7 +139,7 @@ $options = [ordered]@{
     Output          = @(@('title', '3840x2160 (game default)'), @('screen', 'Match this screen'), @('5120x1440', '5120x1440 (32:9 ultrawide)'),
         @('3440x1440', '3440x1440 (21:9 ultrawide)'), @('2560x1440', '2560x1440'), @('1920x1080', '1920x1080'), @('1664x936', '1664x936'), @('1280x720', '1280x720'))
     Window          = @(@('pc', 'Automatic'), @('borderless', 'Borderless fullscreen'), @('window', 'Windowed'))
-    FrameRate       = @(@('title', '30 fps (game default)'), @('40', '40 fps'), @('60', '60 fps'), @('120', '120 fps'), @('240', '240 fps'),
+    FrameRate       = @(@('title', '30 fps (game default)'), @('60', '60 fps'), @('120', '120 fps'), @('144', '144 fps'), @('240', '240 fps'),
         @('unlimited', 'Unlimited'))
     Hdr             = @(@('off', 'Off'), @('on', 'On'))
     Counter         = @(@('off', 'Off (F9 in game)'), @('fps', 'Only fps'), @('small', 'One line'), @('medium', 'Full'))
@@ -196,6 +197,23 @@ $options = [ordered]@{
     # A graphics card with no DirectX ray tracing: the engine stops there (exit code 78) unless told to go on.
     NoRayTracing    = @(@('auto', 'Start with ray tracing off'), @('stop', 'Do not start'))
 }
+# What a choice takes beside its list: the other values the F10 menu has for it (a change made there becomes
+# the choice), or any number between two. The window shows one of these only while it is the choice.
+$accepts = [ordered]@{
+    Output       = @(@('3840x2160', '3840x2160'), @('5120x1440', '5120x1440 (32:9 ultrawide)'), @('3440x1440', '3440x1440 (21:9 ultrawide)'), @('2560x1440', '2560x1440'),
+        @('1920x1080', '1920x1080'), @('1664x936', '1664x936'), @('1280x720', '1280x720'))
+    Fsr          = @(@('ultra quality', 'Ultra quality (77 %)'), @('ultra performance', 'Ultra performance (33 %)'))
+    FrameGen     = @(@('5x', '5x'), @('6x', '6x'))
+    Language     = @(@('de', 'Deutsch'), @('es', "Espa$([char]0xF1)ol"), @('fr', "Fran$([char]0xE7)ais"), @('pl', 'Polski'), @('pt-BR', "Portugu$([char]0xEA)s (Brasil)"),
+        @('ru', (-join [char[]](0x420, 0x443, 0x441, 0x441, 0x43A, 0x438, 0x439))), @('tr', "T$([char]0xFC)rk$([char]0xE7)e"),
+        @('zh-CN', (-join [char[]](0x7B80, 0x4F53, 0x4E2D, 0x6587))), @('zh-TW', (-join [char[]](0x7E41, 0x9AD4, 0x4E2D, 0x6587))))
+    StreamBudget = [ordered]@{ min = 100; max = 999999; whole = $true }
+    Sharpening   = [ordered]@{ min = 0; max = 1 }
+    Exposure     = [ordered]@{ min = -2; max = 2 }
+    MouseSens    = [ordered]@{ min = 0.05; max = 10 }
+}
+# Values an earlier version had, and the one each is now.
+$renamedValues = [ordered]@{ FrameRate = [ordered]@{ '40' = '60' } }
 # This engine has no Tuning switches of ours nor shader-math keys: its own settings are the choices above,
 # the in-game menu (F10) and More.
 $tuneGroups = [ordered]@{}
@@ -232,12 +250,12 @@ $help = @{
     FrameGen        = "Adds generated frames between the game's own (HLE_FRAME_GENERATION): smoother, slightly more input delay. Needs AMD FSR on; not with AFMF in AMD Software. Best from 50 fps up."
     AntiLag         = 'AMD Anti-Lag 2 lowers input delay by reading your input as late as possible (HLE_ANTILAG2). Not active while frame generation runs.'
     SkipMovies      = 'Skips the logo and intro videos (HLE_SKIP_BINK). Recommended: Skip the intro videos. Skip all videos also stops the menu backgrounds, which then stay dark.'
-    Controls        = "What you play with; Automatic starts on mouse and keyboard, then follows a controller (HLE_CONTROLS). The F10 menu's choice, when it has one, comes first. Controller: the mouse is left free. Mouse and keyboard: keys in controls.ini."
-    Prompts         = "Which button icons the game shows; Automatic shows those of what you touched last (HLE_PROMPTS). The F10 menu's choice, when it has one, comes first; icons change at the next screen that shows them (HLE_PROMPTS_LIVE=0 in More: chosen once at the start)."
+    Controls        = "What you play with; Automatic starts on mouse and keyboard, then follows a controller (HLE_CONTROLS). Set here, it wins over the F10 menu; on Automatic the F10 menu's choice counts. Controller: the mouse is left free. Mouse and keyboard: keys in controls.ini."
+    Prompts         = "Which button icons the game shows; Automatic shows those of what you touched last (HLE_PROMPTS). Set here, it wins over the F10 menu; on Automatic the F10 menu's choice counts. Icons change at the next screen that shows them (HLE_PROMPTS_LIVE=0 in More: chosen once at the start)."
     Language        = "The language of the F10 menu, the panels and the messages (HLE_LANGUAGE)."
     GameLanguage    = "The language of the game's text, menus and subtitles; voices stay in English (HLE_GAME_LANGUAGE)."
     Mods            = 'Loads the .dll and .asi files from the mods folder beside hle.exe (HLE_NO_MODS). Turn off to rule mods out when something goes wrong.'
-    PipelineThreads = "Processor threads that prepare the game's shaders at its menu (HLE_PRELOAD_THREADS). More finish sooner but use more RAM. Automatic: by processor and RAM, at most 24 at the menu; 8 in play on AMD cards. Max: as many as the free RAM lets, up to 32; past 24 not tested, the driver's compiler may crash."
+    PipelineThreads = "Processor threads that prepare the game's shaders at its menu (HLE_PRELOAD_THREADS). More finish sooner but use more RAM. Automatic: one for each thread of the processor, up to 24, as long as RAM is free; fewer while you play. Max: the same, up to 32; past 24 not tested, the driver's compiler may crash."
     Cores           = "Which processor cores run the game's threads (HLE_CORES). Fastest cores: the large-cache CCD of an X3D, the performance cores of a hybrid; nothing bound when all cores are alike. One CCD also binds a regular Ryzen's."
     EmptyLists      = 'Leaves out GPU command lists with no work: +6.5 % average fps measured on an RX 7900 XTX (HLE_SKIP_EMPTY_LISTS). About 190 a frame; off with HLE_D3D12_DRED.'
     FrameTimes      = 'Writes every frame time to a file beside the log (HLE_FRAMETIMES): for measuring 1 % lows and pacing.'
@@ -253,7 +271,7 @@ $help = @{
     Exposure        = 'How bright the picture is (HLE_EXPOSURE).'
     HudScale        = 'Experimental, ultrawide only: the radar size, anchored bottom left (HLE_HUD_SCALE).'
     HudPlacement    = 'Experimental, ultrawide only: the radar in the centre 16:9 area or at the screen edges (HLE_HUD_PLACEMENT).'
-    MouseSens       = 'How fast the camera turns with the mouse (HLE_MOUSE_SENS; controls.ini can set it too).'
+    MouseSens       = 'How fast the camera turns with the mouse (HLE_MOUSE_SENS).'
     MouseInvertY    = 'Moving the mouse up looks down (HLE_MOUSE_INVERT_Y).'
     DsTriggers      = "A PlayStation pad's adaptive triggers, as on PS5: resistance, the throttle notch (HLE_DS_TRIGGERS)."
     DsHaptics       = "A PlayStation pad's HD vibration over USB, from the game's vibration sounds (HLE_DS_HAPTICS)."
@@ -265,7 +283,7 @@ $help = @{
     CheckUpdates    = "When the launcher looks for a new version: by itself when it opens and after each game, or only when you press Check on the Update tab. Either way nothing is downloaded until you press Update now."
     KeepLogs        = "How many starts' files the logs folder keeps: run logs, their reports and frame times. Older ones go to the Recycle Bin; the newest is always kept. All: nothing is removed."
     DriverCache     = "Reads AMD's shader cache into memory while you wait on Home: a faster start after a long pause. Without it the driver reads it from the disk in game, about a minute. Partial: a part, the rest in game. Full: as much as the free RAM takes. Start stops it at once; it only reads. HLE_DRIVER_CACHE_WARM=0 in More is Off."
-    StreamBudget    = "Graphics memory the game may fill with streamed textures and models (--stream-budget). Automatic: the game's own on cards from 10 GB; on smaller cards a third of the card's memory, never under 2048 MB. Too little and the loading screen never ends, or textures stay blurry or missing; too much and the card's memory overflows into the PC's RAM and the frame rate collapses. On a 4-8 GB card try the next size up when things stay missing. It wins over the Streaming budget of the game's F10 menu."
+    StreamBudget    = "Graphics memory the game may fill with streamed textures and models (--stream-budget). Automatic: the game's own on cards from 10 GB; on smaller cards a third of the card's memory, never under 2048 MB. Too little and the loading screen never ends, or textures stay blurry or missing; too much and the card's memory overflows into the PC's RAM and the frame rate collapses. On a 4-8 GB card try the next size up when things stay missing."
     NoRayTracing    = 'What a start does on a graphics card with no DirectX ray tracing (GTX 10 and 16 series, RX 5000, many integrated ones). Start with ray tracing off: the game starts and its ray-traced lighting is left out (HLE_ALLOW_NO_RT); not tested, the picture can look wrong and the game can stall or stop in 3D scenes. Do not start: the engine stops at once and says why. A card that has ray tracing is not changed.'
     DataDir         = "Where the game keeps its saves and settings (HLE_DATA_DIR). Empty: found by itself (%LOCALAPPDATA%\hle\data, or data_dir of hle.toml). The Saves tab picks it."
     More            = 'Any other engine setting, as NAME=value;NAME=value, over the ones above. docs/environment-variables.md lists them all.'
@@ -397,7 +415,7 @@ if ($Spec) {
     foreach ($k in @($help.Keys | Sort-Object)) { $tips[$k] = $help[$k].Replace($kept, '%LOCALAPPDATA%\hle') }
     $renamed = [ordered]@{}
     foreach ($k in @($renamedPresets.Keys | Sort-Object)) { $renamed[$k] = $renamedPresets[$k] }
-    $json = [ordered]@{ options = $options; help = $tips; tuneGroups = $tuneGroups; tuning = $tune; warmPresets = $warm
+    $json = [ordered]@{ options = $options; accepts = $accepts; renamedValues = $renamedValues; help = $tips; tuneGroups = $tuneGroups; tuning = $tune; warmPresets = $warm
         renamedPresets = $renamed; texts = $texts; translationKeys = $translationKeys; wideSizes = $wideSizes
     } | ConvertTo-Json -Depth 8 -Compress
     if ($Log) { [IO.File]::WriteAllText($Log, $json, (New-Object Text.UTF8Encoding $false)) } else { $json }
@@ -424,6 +442,9 @@ function Get-ScreenMode {
     }
     '1280x720'
 }
+
+# The size the resolution chosen comes to: this screen's for Match this screen; 'title': the game's own.
+function Get-OutputSize($S) { $(if ($S.Output -eq 'screen') { Get-ScreenMode } else { $S.Output }) }
 
 # The resolutions the window offers: the title's own, the screen's, and its other sizes.
 function Get-OutputOptions {
@@ -462,9 +483,18 @@ function Get-ConfigPath($S) {
 
 function Get-ConfigValue([string]$Path, [string]$Key) {
     if (-not $Path) { return '' }
-    $m = [regex]::Match([IO.File]::ReadAllText($Path), "(?m)^\s*$Key\s*=\s*(?:'([^']*)'|`"((?:[^`"\\]|\\.)*)`")")
+    # (As play.ps1 takes it for the start: a path written with one backslash between double quotes too.)
+    $m = [regex]::Match([IO.File]::ReadAllText($Path), "(?m)^\s*$Key\s*=\s*([`"'])(?<v>.*?)\1")
     if (-not $m.Success) { return '' }
-    if ($m.Groups[1].Success) { $m.Groups[1].Value } else { $m.Groups[2].Value -replace '\\(.)', '$1' }
+    if ($m.Groups[1].Value -eq '"') { $m.Groups['v'].Value -replace '\\\\', '\' } else { $m.Groups['v'].Value }
+}
+
+# A folder hle.toml names, '' when it names none: a relative one is in the file's own folder, as play.ps1 takes it.
+function Get-ConfigDir([string]$Path, [string]$Key) {
+    $dir = Get-ConfigValue $Path $Key
+    if (-not $dir) { return '' }
+    try { if (-not [IO.Path]::IsPathRooted($dir)) { return Join-Path (Split-Path $Path -Parent) $dir } } catch { }
+    $dir
 }
 
 # The executable names a folder's manifest gives (`MicrosoftGame.config`'s <Executable Name="...">),
@@ -712,7 +742,7 @@ function Resolve-Exe($S) {
     if ($S.Exe -and (Test-Path -LiteralPath $S.Exe -PathType Leaf)) { return @{ Path = $S.Exe; From = 'picked with Browse' } }
     $dir = $env:HLE_GAME_DIR
     $from = 'HLE_GAME_DIR'
-    if (-not $dir) { $dir = Get-ConfigValue (Get-ConfigPath $S) 'game_dir'; $from = 'game_dir of hle.toml' }
+    if (-not $dir) { $dir = Get-ConfigDir (Get-ConfigPath $S) 'game_dir'; $from = 'game_dir of hle.toml' }
     $why = $(if ($S.Exe) { ' (the path picked is not on this PC)' } else { '' })
     $found = Find-TitleExe $dir
     if ($found) { return @{ Path = $found; From = "$from$why" } }
@@ -967,11 +997,13 @@ function Find-Dlss($S) {
 }
 
 # Whether a start with these choices hands the upscaling to NVIDIA's DLSS: an NVIDIA card, its file here,
-# DLSS not turned off, upscaling on and no frame generation (which stays AMD FSR's), and no other
-# upscaler named in the extra settings (HLE_UPSCALER there wins).
+# DLSS not turned off, upscaling on and no frame generation (which stays AMD FSR's unless DLSS is named, as
+# it is once the game itself was seen adding frames under it), and no other upscaler named in the extra
+# settings (HLE_UPSCALER there wins).
 function Test-DlssUsed($S) {
     $named = Get-MoreValue $S 'HLE_UPSCALER'
-    $S.Dlss -ne 'off' -and $S.Fsr -ne 'off' -and $S.FrameGen -eq 'off' -and (-not $named -or $named -eq 'dlss') -and (Test-DlssCard) -and [bool](Find-Dlss $S).Path
+    $asked = $(if ($named) { $named -in @('dlss', '1') } else { $S.Dlss -ne 'off' -and $S.Fsr -ne 'off' -and $S.FrameGen -eq 'off' })
+    $asked -and (Test-DlssCard) -and [bool](Find-Dlss $S).Path
 }
 
 # One file got from NVIDIA, checked as Get NVIDIA's DLSS checks it: its size, its SHA-256 against
@@ -1251,26 +1283,20 @@ function Get-MovedCacheDir {
     $(if ($root -and (Test-Path -LiteralPath $root)) { $dir } else { '' })
 }
 
-# Whether the cache folder is named by a setting (HLE_CACHE_DIR, in the extra settings or in Windows): the
-# window then does not move it.
-function Test-CacheDirNamed($S) { [bool]((Get-MoreValue $S 'HLE_CACHE_DIR') -or $env:HLE_CACHE_DIR) }
+# Whether the cache folder is named by a setting (HLE_CACHE_DIR in the extra settings): the window then does
+# not move it.
+function Test-CacheDirNamed($S) { [bool](Get-MoreValue $S 'HLE_CACHE_DIR') }
 
-# The cache folder the program uses: HLE_CACHE_DIR (in the extra settings, or in Windows when its drive is
-# here), the one the player moved the caches to, cache_dir in hle.toml
-# (a relative one from the repository's folder, where starts run), else %LOCALAPPDATA%\hle\cache,
-# as crates\hle-core\src\config.rs. The window reads it the same way (launcher\src\pc.rs, cache_dir).
+# The cache folder the program uses: HLE_CACHE_DIR in the extra settings, the one the player moved the caches
+# to, cache_dir in hle.toml, else %LOCALAPPDATA%\hle\cache, as crates\hle-core\src\config.rs. (Not
+# HLE_CACHE_DIR in Windows' own environment, nor HLE_DATA_DIR for the saves: play.ps1 starts the engine
+# without them.) The window reads it the same way (launcher\src\pc.rs, cache_dir).
 function Get-CacheDir($S) {
     $typed = Get-MoreValue $S 'HLE_CACHE_DIR'
     if ($typed) { return $typed }
-    $dir = $env:HLE_CACHE_DIR
-    if ($dir) {
-        $root = ''
-        try { $root = [IO.Path]::GetPathRoot($dir) } catch { }
-        if ($root -and -not (Test-Path -LiteralPath $root)) { $dir = '' }
-    }
-    if (-not $dir) { $dir = Get-MovedCacheDir }
-    if (-not $dir) { $dir = Get-ConfigValue (Get-ConfigPath $S) 'cache_dir' }
-    if ($dir) { return $(if ([IO.Path]::IsPathRooted($dir)) { $dir } else { Join-Path $repo $dir }) }
+    $dir = Get-MovedCacheDir
+    if (-not $dir) { $dir = Get-ConfigDir (Get-ConfigPath $S) 'cache_dir' }
+    if ($dir) { return $dir }
     Join-Path $env:LOCALAPPDATA 'hle\cache'
 }
 
@@ -1305,7 +1331,7 @@ function Format-Bytes([double]$Bytes) {
 
 function Resolve-Build($S) {
     if ($S.Build -ne 'auto') { return $S.Build }
-    if (-not (Test-Path (Join-Path $repo 'target\release\hle.exe')) -and (Test-Path (Join-Path $repo 'target\diag\hle.exe'))) { 'diag' } else { 'release' }
+    if (-not (Test-Path -LiteralPath (Join-Path $repo 'target\release\hle.exe')) -and (Test-Path -LiteralPath (Join-Path $repo 'target\diag\hle.exe'))) { 'diag' } else { 'release' }
 }
 
 function Resolve-Preset($S) {
@@ -1332,7 +1358,19 @@ function Get-Default {
     $s
 }
 
-# The kept choices over the defaults; a value the window does not offer is left at its default.
+# Whether a start takes the value $V for the choice $K: one of its list, or of what it takes beside it ($accepts).
+function Test-Choice([string]$K, [string]$V) {
+    if (@($options[$K] | ForEach-Object { $_[0] }) -contains $V) { return $true }
+    $also = $accepts[$K]
+    if ($also -is [Collections.IDictionary]) {
+        $n = 0.0
+        $style = $(if ($also.whole) { [Globalization.NumberStyles]::None } else { [Globalization.NumberStyles]::AllowLeadingSign -bor [Globalization.NumberStyles]::AllowDecimalPoint })
+        return [double]::TryParse($V, $style, $en, [ref]$n) -and $n -ge $also.min -and $n -le $also.max
+    }
+    [bool]$also -and @($also | ForEach-Object { $_[0] }) -contains $V
+}
+
+# The kept choices over the defaults; a value no start takes is left at its default.
 function Read-Choices([string]$Path) {
     $s = Get-Default
     if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { return $s }
@@ -1341,7 +1379,8 @@ function Read-Choices([string]$Path) {
         $k = $Matches[1]
         $v = $Matches[2].Trim()
         if (-not $s.Contains($k)) { continue }
-        if ($options.Contains($k) -and @($options[$k] | ForEach-Object { $_[0] }) -notcontains $v) { continue }
+        if ($renamedValues.Contains($k) -and $renamedValues[$k].Contains($v)) { $v = $renamedValues[$k][$v] }
+        if ($options.Contains($k) -and -not (Test-Choice $k $v)) { continue }
         if ($k -eq 'WarmPreset' -and $renamedPresets.ContainsKey($v)) { $v = $renamedPresets[$v] }
         if ($k -eq 'WarmPreset' -and -not $warmPresets.Contains($v)) { continue }
         $s[$k] = $v
@@ -1379,8 +1418,8 @@ function Get-PlayArgs($S, [bool]$CachesOnly) {
             'borderless' { 'borderless' }
             default { Get-AutoWindow }
         })
-    $output = $(if ($S.Output -eq 'screen') { Get-ScreenMode } else { $S.Output })
-    if ($output -ne 'title' -and $output -ne '3840x2160') { $a.Resolution = $output }
+    $output = Get-OutputSize $S
+    if ($output -ne 'title') { $a.Resolution = $output }
     # NVIDIA's DLSS where it does the upscaling (Test-DlssUsed): the same size, DLSS named. Turned off
     # with its file on this PC: FSR named, as the engine's own pick takes DLSS where it is ready; no
     # upscaler at all when AMD's files are not here either (the engine would drop FSR and take DLSS).
@@ -1481,6 +1520,27 @@ function Add-RunOnly($A, $S) {
     $note = @(@('upscaler', $S.Fsr), @('resolution', $S.Output), @('texture_detail', $S.TextureDetail) |
             Where-Object { "$($_[1])" -match '^[A-Za-z0-9._-]{1,32}$' } | ForEach-Object { "$($_[0])=$($_[1])" }) -join ';'
     if ($note) { $A.More.HLE_CARD_MEMORY_NOTE = $note }
+    # What the player changes in the game is written beside the choices file: the window takes it for its own
+    # choices, and until it has, the engine keeps it over what is passed here.
+    $A.More.HLE_MENU_CHANGES = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Settings) + '.changes'
+    # The options passed nothing for are at their default here: named, or an older value of the game's own
+    # files would stand in its place. (From the window alone: it has already looked in those files.)
+    if ($FromWindow) {
+        $A.More.HLE_MENU_DEFAULTS = @($menuPassed.Keys | Where-Object {
+                $switch, $var = $menuPassed[$_]
+                -not ($switch -and $A.Contains($switch)) -and -not ($var -and $A.More.ContainsKey($var))
+            }) -join ','
+    }
+}
+
+# The options of the F10 menu (and of controls.ini) that a start passes only away from their default: by
+# their name there, the switch of play.ps1 and the engine setting that pass them.
+$menuPassed = [ordered]@{
+    upscaler = @('Upscaler', 'HLE_UPSCALER'); upscaler_mode = @('Scale', 'HLE_UPSCALER_SCALE'); skip_empty_lists = @('EmptyLists', 'HLE_SKIP_EMPTY_LISTS')
+    resolution = @('Resolution', 'HLE_RESOLUTION'); perf_overlay = @('Counter', 'HLE_PERF_OVERLAY'); stream_budget = @('StreamBudget', ''); console = @('Console', '')
+    controls = @('', 'HLE_CONTROLS'); prompts = @('', 'HLE_PROMPTS'); language = @('', 'HLE_LANGUAGE'); fsr_version = @('', 'HLE_FSR_VERSION')
+    stretch = @('', 'HLE_STRETCH'); sensitivity = @('', 'HLE_MOUSE_SENS'); invert_y = @('', 'HLE_MOUSE_INVERT_Y')
+    ds_triggers = @('', 'HLE_DS_TRIGGERS'); ds_haptics = @('', 'HLE_DS_HAPTICS')
 }
 
 # The engine setting that decides each choice when it is named by hand (the extra settings, or the Lab's
@@ -1560,7 +1620,8 @@ function Get-EffectiveChoices($S, $Forced) {
     $adds = -not (& $offWord $frames)
     if (-not $adds) { & $say 'FrameGen' 'off' 'No frames are added.' }
     elseif ($by -eq 'off') { $adds = $false; & $say 'FrameGen' 'blocked' 'It needs upscaling on.' }
-    elseif ($by -eq 'fsr' -and -not (Test-FileIn $ffx 'amd_fidelityfx_framegeneration_dx12.dll')) { $adds = $false; & $say 'FrameGen' 'blocked' "AMD's file for it is not here." }
+    elseif ($by -in @('fsr', 'dlss') -and -not ($by -eq 'dlss' -and (Test-DlssFrames $S)) -and -not (Test-FileIn $ffx 'amd_fidelityfx_framegeneration_dx12.dll')) { $adds = $false; & $say 'FrameGen' 'blocked' "AMD's file for it is not here." }
+    elseif (Test-FsrFramesOnly $S) { & $say 'FrameGen' 'on' 'AMD FSR makes 2x at most: it runs as 2x.' }
     else { & $say 'FrameGen' 'on' 'It adds frames between the game''s own.' }
 
     if (-not $card) { }
@@ -1608,8 +1669,7 @@ function Get-EffectiveChoices($S, $Forced) {
     else { & $say 'EmptyLists' 'on' 'The empty ones are left out.' }
 
     # The radar's two: on an ultrawide picture only.
-    $output = (& $has 'Output')
-    if ($output -eq 'screen') { $output = Get-ScreenMode }
+    $output = Get-OutputSize @{ Output = (& $has 'Output') }
     $wide = $output -match '^(\d+)x(\d+)$' -and [double]$Matches[1] / [math]::Max(1.0, [double]$Matches[2]) -gt 1.9
     foreach ($k in 'HudScale', 'HudPlacement') {
         if ((& $has $k) -in @('100%', 'centered')) { continue }
@@ -1756,9 +1816,9 @@ function Test-Config([string]$Path) {
     if (-not $Path) { return New-Check 'ok' 'None needed: the engine keeps its caches and saves in %LOCALAPPDATA%\hle, and the game is found by itself.' }
     if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { return New-Check 'bad' "No file $Path." }
     if ([IO.File]::ReadAllText($Path) -notmatch '(?m)^\s*\[paths\]\s*$') { return New-Check 'bad' 'No [paths] table in it: not an hle.toml (hle.example.toml shows one).' }
-    $game = Get-ConfigValue $Path 'game_dir'
+    $game = Get-ConfigDir $Path 'game_dir'
     foreach ($k in 'cache_dir', 'data_dir') {
-        $v = Get-ConfigValue $Path $k
+        $v = Get-ConfigDir $Path $k
         if ($v) {
             $root = ''
             try { $root = [IO.Path]::GetPathRoot($v) } catch { }
@@ -1768,7 +1828,7 @@ function Test-Config([string]$Path) {
     if (-not $game) { return New-Check 'warn' 'No game_dir in it (the folder of your own copy): the copy is picked or found by itself.' }
     if (-not (Test-Path -LiteralPath $game -PathType Container)) { return New-Check 'warn' "Its game_dir $game is not here (another PC's?): the copy is picked or found instead." }
     foreach ($k in 'game_dir', 'cache_dir', 'data_dir') {
-        $v = Get-ConfigValue $Path $k
+        $v = Get-ConfigDir $Path $k
         if ($v -and (Test-Inside $v $repo)) { return New-Check 'bad' "Its $k is inside the repository: the program refuses that." }
     }
     $set = @('cache_dir', 'data_dir' | Where-Object { Get-ConfigValue $Path $_ })
@@ -1802,12 +1862,33 @@ function Get-SmallerStop($S) {
     $null
 }
 
+# Whether NVIDIA's own generator of frames is there: an RTX card, its file in the dlss folder beside hle.exe.
+function Test-DlssFrames($S) {
+    (Test-DlssCard) -and (Test-FileIn (Join-Path $repo "target\$(Resolve-Build $S)\dlss") 'nvngx_dlssg.dll')
+}
+
+# Whether 3x and more come to AMD FSR's 2x: no other generator is named in the extra settings, and NVIDIA's
+# is not there.
+function Test-FsrFramesOnly($S) {
+    if ($S.FrameGen -in @('off', '2x') -or (Get-MoreValue $S 'HLE_FRAME_GENERATOR') -notin @('', 'auto', 'fsr')) { return $false }
+    -not (Test-DlssFrames $S)
+}
+
+# The disk of the saves folder picked, when it is not connected now ('' when it is, or none is picked).
+function Get-MissingSavesDisk($S) {
+    $dir = Get-MoreValue $S 'HLE_DATA_DIR'
+    if (-not $dir) { $dir = $S.DataDir }
+    if (-not $dir) { return '' }
+    try { $root = [IO.Path]::GetPathRoot($dir) } catch { return '' }
+    if ($root -and -not (Test-Path -LiteralPath $root)) { $root } else { '' }
+}
+
 # What would keep a choice from doing what it says, said before the start.
 function Get-Warnings($S) {
     $w = @()
     $config = Get-ConfigPath $S
     $copy = Resolve-Exe $S
-    $exe = Test-TitleExe $copy.Path (Get-ConfigValue $config 'game_dir')
+    $exe = Test-TitleExe $copy.Path (Get-ConfigDir $config 'game_dir')
     if ($exe.Level -ne 'ok') { $w += "Game: $($exe.Text)" }
     if ($S.Exe -and $S.Exe -ne $copy.Path -and $copy.Path) { $w += "Game: the path picked ($($S.Exe)) is not on this PC; using $($copy.Path)." }
     $settings = Test-Config $config
@@ -1820,7 +1901,7 @@ function Get-Warnings($S) {
     }
     $build = Resolve-Build $S
     $dir = Join-Path $repo "target\$build"
-    if (-not (Test-Path (Join-Path $dir 'hle.exe'))) {
+    if (-not (Test-Path -LiteralPath (Join-Path $dir 'hle.exe'))) {
         $w += $(if (Test-Path -LiteralPath $releaseFile -PathType Leaf) { "Not built: hle.exe is missing from this copy. Repair puts this version back (downloaded and checked)." }
             elseif ($build -ne 'release') { "Not built: target\$build\hle.exe is missing (the $build build). Build it (README.md, Build), or pick the release build on the System tab." }
             else { "Not built: target\release\hle.exe is missing. The launcher builds it by itself with Rust (Build now; the tools are in README.md, Build)." })
@@ -1828,7 +1909,8 @@ function Get-Warnings($S) {
     elseif (-not (Restore-AgilitySdk $build)) { $w +="Agility SDK: target\$build\D3D12\D3D12Core.dll is missing, so the engine uses Windows' own Direct3D 12. Get it puts it there." }
     if (-not (Test-VcRuntime)) { $w += "Runtime: the Visual C++ runtime (vcruntime140.dll, msvcp140.dll) is not on this PC, and the engine cannot start without it. Get it installs it." }
     $ffxPath = (Find-FidelityFX $S).Path
-    if (($S.Fsr -notin @('off', 'auto') -or $S.FrameGen -ne 'off') -and -not (Test-DlssUsed $S)) {
+    $dlssDraws = Test-DlssUsed $S
+    if (($S.Fsr -notin @('off', 'auto') -and -not $dlssDraws) -or ($S.FrameGen -ne 'off' -and -not ($dlssDraws -and (Test-DlssFrames $S)))) {
         $ffx = Test-FidelityFX $ffxPath
         if ($ffx.Level -ne 'ok') { $w += "AMD FSR files: $($ffx.Text)" }
     }
@@ -1838,11 +1920,17 @@ function Get-Warnings($S) {
     }
     if ($S.FrameGen -ne 'off') {
         if ($S.Fsr -eq 'off') { $w += 'Frame generation needs AMD FSR on: with Upscaling off it stays off.' }
-        else { $w += 'Frame generation: turn AFMF off in AMD Software, they do not work together.' }
+        elseif ((Get-CardVendor) -eq 0x1002) { $w += 'Frame generation: turn AFMF off in AMD Software, they do not work together.' }
+        if ($S.Fsr -ne 'off' -and (Test-FsrFramesOnly $S)) { $w += "Frame generation: AMD FSR makes 2x at most, so $($S.FrameGen) runs as 2x. Frame generator, in the F10 menu, has one that makes more (MVFG)." }
         if ($S.AntiLag -eq 'on') { $w += 'Frame generation: Anti-Lag 2 is not active while it runs.' }
     }
-    if ($S.Console -eq 'series-s' -and $S.Output -notin @('title', '1920x1080', '1664x936', '1280x720')) {
+    # (The game's own size is left out: it is the one it comes with, for every detail.)
+    $size = Get-OutputSize $S
+    if ($S.Console -eq 'series-s' -and $size -notin @('title', '1920x1080', '1664x936', '1280x720')) {
         $w += 'Resolution: with World detail Lower, keep the resolution at 1920x1080 or less (its memory budgets are made for that).'
+    }
+    if ($nativeWide.Contains($size) -and @(Get-OutputOptions | ForEach-Object { $_[0] }) -notcontains $size -and (Get-Screen)) {
+        $w += "Resolution: $size is wider than this screen, so the picture has black bars above and below. Match this screen takes this one's size."
     }
     if ($S.EmptyLists -eq 'send') { $w += 'Engine: empty GPU work is sent too, about 6 % slower on average.' }
     $cache = Get-CacheDir $S
@@ -1884,8 +1972,10 @@ function Invoke-Start($S, [bool]$CachesOnly) {
     foreach ($w in @(Get-Warnings $S)) { & $say "  $w" 'Yellow' }
     $refused = ''
     if (Get-Process -Name hle -ErrorAction SilentlyContinue) { $refused = 'hle.exe is running already: one start at a time. Nothing started.' }
-    $check = Test-TitleExe $a.Exe (Get-ConfigValue (Get-ConfigPath $S) 'game_dir')
+    $check = Test-TitleExe $a.Exe (Get-ConfigDir (Get-ConfigPath $S) 'game_dir')
     if (-not $refused -and $check.Level -eq 'bad') { $refused = "Your copy: $($check.Text) Nothing started." }
+    $disk = Get-MissingSavesDisk $S
+    if (-not $refused -and $disk) { $refused = "Your saves are on $disk, which is not connected. Nothing started." }
     if ($refused) {
         & $say $refused 'Red'
         if ($writer) { $writer.Close() }
@@ -2015,6 +2105,8 @@ function Get-Commit {
 # Win32_VideoController's is at most 4 GB). 0 if not known.
 function Get-CardMemoryGB {
     if ($null -ne $script:cardGB) { return $script:cardGB }
+    # (The window tells it, from the card in use: the registry also keeps the cards taken out of the PC.)
+    if ($env:HLE_LAUNCHER_CARD_MB -match '^[1-9][0-9]{0,8}$') { $script:cardGB = [int][math]::Round([double]$env:HLE_LAUNCHER_CARD_MB / 1024); return $script:cardGB }
     $most = 0.0
     $class = 'HKLM:\SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}'
     foreach ($key in @(Get-ChildItem -LiteralPath $class -ErrorAction SilentlyContinue)) {
@@ -2052,6 +2144,14 @@ function Get-KeptNumber($K, [string]$Key) {
     if ($K[$Key] -and [double]::TryParse([string]$K[$Key], [Globalization.NumberStyles]::Float, $en, [ref]$v)) { $v } else { 0.0 }
 }
 
+# The page file the starts measured here want with the RAM this PC has now, GB: from the most commit one of
+# them needed (a memory.ini of an earlier version kept only the page file, taken as of this RAM).
+function Get-MeasuredNeed($K, [double]$RamGB) {
+    $peak = Get-KeptNumber $K 'NeedPeakGB'
+    if ($peak -le 0) { return [int][math]::Ceiling((Get-KeptNumber $K 'NeedGB')) }
+    [int][math]::Max(0, [math]::Ceiling($peak + $memoryMargin - $RamGB))
+}
+
 # What the title commits at its peak on this PC, GB, estimated from the card's memory (taken as 16 GB
 # when not known, and as 8 to 24 GB: the cards measured or estimated).
 function Get-TitleCommitGB($S) {
@@ -2073,7 +2173,7 @@ function Get-PageNeed($S) {
     if (-not $baseGB) { $baseGB = 8.0 }
     $title = Get-TitleCommitGB $S
     $estimate = [int][math]::Max(0, [math]::Ceiling($baseGB + $title + $memoryMargin - $ramGB))
-    $measured = [int][math]::Ceiling((Get-KeptNumber $saved 'NeedGB'))
+    $measured = Get-MeasuredNeed $saved $ramGB
     # Starts measured here win: they hold what this PC really had open beside the title, the most of
     # all of them. The estimate takes the PC's commit of this moment (a build, a browser...), so it
     # is only for a PC with no start measured yet.
@@ -2132,7 +2232,11 @@ function Save-MemoryRun([string]$File) {
     $saved.LastCritical = $(if ($read) { [string]$critical } else { '' })
     $saved.LastOutOfMemory = $(if ($ranOut) { 'yes' } else { 'no' })
     $saved.LastNeedGB = [string]$needGB
-    $saved.NeedGB = [string][int][math]::Max($needGB, (Get-KeptNumber $saved 'NeedGB'))
+    # The most any start needed, kept as the commit itself: the page file for it changes with the RAM.
+    $most = Get-KeptNumber $saved 'NeedPeakGB'
+    if ($most -le 0 -and (Get-KeptNumber $saved 'NeedGB') -gt 0) { $most = (Get-KeptNumber $saved 'NeedGB') + $ramGB - $memoryMargin }
+    $saved.NeedPeakGB = [string]::Format($en, '{0:0.0}', [math]::Max($peakGB, $most))
+    $saved.NeedGB = [string](Get-MeasuredNeed $saved $ramGB)
     $saved.Runs = [string]([int](Get-KeptNumber $saved 'Runs') + 1)
     Save-MemoryKept $saved
 }
@@ -2222,7 +2326,7 @@ function Get-MemoryFacts($S) {
             })
         $m.verdictLevel = $level
     }
-    if ($saved.Runs) { $m.runs = "Starts measured: $($saved.Runs); the most one wanted: $($saved.NeedGB) GB of page file." }
+    if ($saved.Runs) { $m.runs = "Starts measured: $($saved.Runs); the most one wanted: $($need.MeasuredGB) GB of page file." }
     $m
 }
 
@@ -2619,7 +2723,7 @@ $unitsFile = Join-Path $kept 'update-units.ini'
 # A program's full path, with cargo's own folder and Git's usual ones looked in too ('' if none).
 function Find-Tool([string]$Name) {
     $cargoBin = Join-Path $env:USERPROFILE '.cargo\bin'
-    if ((Test-Path $cargoBin) -and ($env:Path -notlike "*$cargoBin*")) { $env:Path = "$cargoBin;$env:Path" }
+    if ((Test-Path -LiteralPath $cargoBin) -and ($env:Path -notlike "*$cargoBin*")) { $env:Path = "$cargoBin;$env:Path" }
     $c = Get-Command $Name -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
     if ($c) { return $c.Source }
     if ($Name -eq 'git') {
@@ -2638,10 +2742,15 @@ function ConvertTo-ToolLine($Item) {
     $line
 }
 
+# What every git call here starts with: the repository folder, trusted as this copy's own whoever Windows
+# says it belongs to (a disk kept through a new Windows, one that keeps no owners), and a download that
+# stands still for a minute given up (git by itself waits for ever).
+$gitFirst = @('-C', $repo, '-c', "safe.directory=$($repo.Replace('\', '/'))", '-c', 'http.lowSpeedLimit=1000', '-c', 'http.lowSpeedTime=60')
+
 # git in the repository folder: its output lines, and $LASTEXITCODE as git left it.
 function Invoke-Git {
     $ErrorActionPreference = 'Continue'
-    $out = @(& git -C $repo @args 2>&1 | ForEach-Object { ConvertTo-ToolLine $_ })
+    $out = @(& git @gitFirst @args 2>&1 | ForEach-Object { ConvertTo-ToolLine $_ })
     $out
 }
 
@@ -2786,14 +2895,23 @@ function Test-ShadersKept([string]$From, [string]$To) {
     $true
 }
 
-# The exes a Git copy had before an update (its commit $Head), kept in target\previous for the way back from $To.
-function Save-PreviousExes($Say, [string]$Engine, [string]$Window, [string]$Head, [string]$To) {
+# The folder $From as $To, whole: what $To had goes. Nothing when $From is not there.
+function Copy-WholeFolder([string]$From, [string]$To) {
+    if (-not (Test-Path -LiteralPath $From -PathType Container)) { return }
+    if (Test-Path -LiteralPath $To) { Remove-Item -LiteralPath $To -Recurse -Force -ErrorAction Stop }
+    Copy-Item -LiteralPath $From -Destination $To -Recurse -Force -ErrorAction Stop
+}
+
+# The exes a Git copy had before an update (its commit $Head) and the replacement shaders built with them,
+# kept in target\previous for the way back from $To.
+function Save-PreviousExes($Say, [string]$Engine, [string]$Window, [string]$Shaders, [string]$Head, [string]$To) {
     $dir = Join-Path $repo 'target\previous'
     try {
         if (Test-Path -LiteralPath "$dir.new") { Remove-Item -LiteralPath "$dir.new" -Recurse -Force -ErrorAction Stop }
         New-Item -ItemType Directory -Force (Join-Path "$dir.new" 'files') -ErrorAction Stop | Out-Null
         Copy-Item -LiteralPath $Engine -Destination (Join-Path "$dir.new" 'files\hle.exe') -ErrorAction Stop
         Copy-Item -LiteralPath $Window -Destination (Join-Path "$dir.new" 'files\hle-launcher.exe') -ErrorAction Stop
+        Copy-WholeFolder $Shaders (Join-Path "$dir.new" 'files\shader-replace')
         Write-Previous "$dir.new" (Get-ShortSha $Head) $Head $To
         if (Test-Path -LiteralPath $dir) { Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction Stop }
         Move-Item -LiteralPath "$dir.new" -Destination $dir -ErrorAction Stop
@@ -2830,10 +2948,12 @@ function Invoke-Update {
     $release = Join-Path $repo 'target\release'
     $hleExe = Join-Path $release 'hle.exe'
     $winExe = Join-Path $release 'hle-launcher.exe'
+    $shaders = Join-Path $repo 'target\shader-replace'
     $oldHead = ''
     $moved = $false
     $savedHle = $false
     $savedWin = $false
+    $savedShaders = $false
     $lockTaken = $false
     $shared = ''
     $fail = {
@@ -2848,6 +2968,8 @@ function Invoke-Update {
             if (Test-Path -LiteralPath $winExe) { Remove-Item -LiteralPath $winExe -Force -ErrorAction SilentlyContinue }
             Move-Item -LiteralPath "$winExe.old" -Destination $winExe -Force -ErrorAction SilentlyContinue
         }
+        if ($savedShaders) { try { Copy-WholeFolder "$shaders.bak" $shaders } catch { } }
+        Remove-Item -LiteralPath "$shaders.bak" -Recurse -Force -ErrorAction SilentlyContinue
         if ($moved -and $oldHead) {
             $null = Invoke-Git reset --keep $oldHead
             & $say "The files are back at $(Get-ShortSha $oldHead)."
@@ -2864,9 +2986,12 @@ function Invoke-Update {
     # One build at a time on this PC: a .lock-build folder beside the copy while one builds (taken here
     # too, and given back however the build ends).
     $shared = Join-Path (Split-Path $repo -Parent) '.lock-build'
-    # A lock left by a launcher build whose process is gone (closed mid-build) is taken back.
+    # A lock left by a launcher build whose process is gone (closed mid-build) is taken back; one that does
+    # not say whose it is too, once it is old and nothing is being built on this PC.
     $owner = Join-Path $shared 'owner'
-    if ((Test-Path -LiteralPath $owner) -and ([IO.File]::ReadAllText($owner) -match '^hle-launcher pid=(\d+) ') -and -not (Get-Process -Id ([int]$Matches[1]) -ErrorAction SilentlyContinue)) {
+    $left = $(if (Test-Path -LiteralPath $owner) { ([IO.File]::ReadAllText($owner) -match '^hle-launcher pid=(\d+) ') -and -not (Get-Process -Id ([int]$Matches[1]) -ErrorAction SilentlyContinue) }
+        else { (Test-Path -LiteralPath $shared) -and -not @(Get-ChildItem -LiteralPath $shared -Force).Count -and ((Get-Date) - (Get-Item -LiteralPath $shared -Force).LastWriteTime).TotalMinutes -gt 15 -and -not (Get-Process -Name cargo, rustc -ErrorAction SilentlyContinue) })
+    if ($left) {
         & $say "A build lock left by a launcher build that ended without giving it back: taken back."
         Remove-Item -LiteralPath $shared -Recurse -Force -ErrorAction SilentlyContinue
     }
@@ -2875,7 +3000,16 @@ function Invoke-Update {
         $lockTaken = $true
         $script:lockToGiveBack = $shared
         [IO.File]::WriteAllText($owner, "hle-launcher pid=$PID build of $repo, $((Get-Date).ToString('yyyy-MM-dd HH:mm:ss'))")
-    } catch { return (& $fail "another build is running on this PC ($shared): try again when it ends." 'lock') }
+    } catch {
+        if (-not $lockTaken -and (Test-Path -LiteralPath $shared)) { return (& $fail "another build is running on this PC ($shared): try again when it ends." 'lock') }
+        return (& $fail "nothing can be written in $(Split-Path $shared -Parent) ($($_.Exception.Message -replace '\s+$', ''))." (Get-FailureKind $_))
+    }
+    # Room first: a build that stops half way for it took its minutes for nothing. (At most the whole build
+    # again, about 1 GB; how much there is is not known for a network folder.)
+    if (-not $Rollback) {
+        $free = $(try { (New-Object IO.DriveInfo ([IO.Path]::GetPathRoot($repo))).AvailableFreeSpace } catch { $null })
+        if ($null -ne $free -and $free -lt 1GB) { return (& $fail "too little room on drive $([IO.Path]::GetPathRoot($repo)): $([math]::Round($free / 1MB)) MB free, and an update can take about 1 GB." 'disk') }
+    }
     if ($Rollback) {
         $progress.steps = 3
         & $setState 2 'Checking the files kept'
@@ -2900,15 +3034,19 @@ function Invoke-Update {
                 Move-Item -LiteralPath $winExe -Destination "$winExe.old" -Force -ErrorAction Stop
                 $savedWin = $true
             }
+            Copy-WholeFolder $shaders "$shaders.bak"
+            $savedShaders = Test-Path -LiteralPath "$shaders.bak"
             foreach ($l in @(Invoke-Git reset --keep ([string]$before.head))) { & $say "  $l" }
             if ($LASTEXITCODE -ne 0) { return (& $fail 'Git could not put the files back.' '') }
             $oldHead = $at
             $moved = $true
             Copy-Item -LiteralPath (Join-Path $dir 'files\hle.exe') -Destination $hleExe -Force -ErrorAction Stop
             Copy-Item -LiteralPath (Join-Path $dir 'files\hle-launcher.exe') -Destination $winExe -Force -ErrorAction Stop
+            Copy-WholeFolder (Join-Path $dir 'files\shader-replace') $shaders
         } catch { return (& $fail "$($_.Exception.Message -replace '\s+$', '')" (Get-FailureKind $_)) }
-        if ($savedHle -and $savedWin) { Save-PreviousExes $say "$hleExe.bak" "$winExe.old" $at ([string]$before.head) }
+        if ($savedHle -and $savedWin) { Save-PreviousExes $say "$hleExe.bak" "$winExe.old" "$shaders.bak" $at ([string]$before.head) }
         if ($savedHle) { Remove-Item -LiteralPath "$hleExe.bak" -Force -ErrorAction SilentlyContinue }
+        Remove-Item -LiteralPath "$shaders.bak" -Recurse -Force -ErrorAction SilentlyContinue
         if ($lockTaken) { Remove-Item -LiteralPath $shared -Recurse -Force -ErrorAction SilentlyContinue }
         & $say ''
         & $say "Back at $(Get-ShortSha $before.head). The launcher restarts now."
@@ -2937,7 +3075,17 @@ function Invoke-Update {
     & $setState 2 'Downloading the new version'
     $oldHead = (@(Invoke-Git rev-parse HEAD) -join '').Trim()
     & $say "Now at $(Get-ShortSha $oldHead). Downloading..."
-    Invoke-Git fetch --no-tags --progress $updateSource $updateBranch | ForEach-Object { & $say "  $_" }
+    # (Read as it comes, not all at the end: how far the download is shows meanwhile.)
+    & git @gitFirst fetch --no-tags --progress $updateSource $updateBranch 2>&1 | ForEach-Object {
+        $line = ConvertTo-ToolLine $_
+        if ($line -match '^\s*(?:Receiving objects|Resolving deltas):\s+(\d+)%') {
+            $far = [int]$Matches[1]
+            if ($line -match '^\s*Resolving') { $far = 90 + [math]::Floor($far / 10) } else { $far = [math]::Floor($far * 0.9) }
+            if ($far -gt $progress.done) { $progress.done = $far; $progress.total = 100; $progress.line = $line.Trim(); & $setState 0 '' }
+            if ($line -notmatch 'done\.') { return }
+        }
+        if ($line.Trim()) { & $say "  $line" }
+    }
     if ($LASTEXITCODE -ne 0) { return (& $fail "the download from $updateSource did not work." 'network') }
     $newHead = (@(Invoke-Git rev-parse FETCH_HEAD) -join '').Trim()
     if ($newHead -ne $oldHead) {
@@ -2950,11 +3098,22 @@ function Invoke-Update {
 
     # The exes as they are, to put back on a failure; the running window's exe is renamed (Windows lets a
     # running program be renamed, not overwritten), and the window removes the .old at its next start.
-    if (Test-Path -LiteralPath $hleExe) { Copy-Item -LiteralPath $hleExe -Destination "$hleExe.bak" -Force; $savedHle = $true }
+    # (A copy that cannot be made stops here: without it a failure later could not be put right.)
+    if (Test-Path -LiteralPath $hleExe) {
+        try { Copy-Item -LiteralPath $hleExe -Destination "$hleExe.bak" -Force -ErrorAction Stop; $savedHle = $true }
+        catch { Remove-Item -LiteralPath "$hleExe.bak" -Force -ErrorAction SilentlyContinue; return (& $fail "the engine could not be set aside ($($_.Exception.Message -replace '\s+$', ''))." (Get-FailureKind $_)) }
+        # The replacement shaders too: the build writes them over, and the engine loads them as they are.
+        try { Copy-WholeFolder $shaders "$shaders.bak"; $savedShaders = Test-Path -LiteralPath "$shaders.bak" }
+        catch { return (& $fail "the engine could not be set aside ($($_.Exception.Message -replace '\s+$', ''))." (Get-FailureKind $_)) }
+    }
     if (-not $EngineOnly -and (Test-Path -LiteralPath $winExe)) {
         if (Test-Path -LiteralPath "$winExe.old") { Remove-Item -LiteralPath "$winExe.old" -Force -ErrorAction SilentlyContinue }
         try { Move-Item -LiteralPath $winExe -Destination "$winExe.old" -Force -ErrorAction Stop; $savedWin = $true }
         catch { return (& $fail "the launcher's exe could not be set aside ($($_.Exception.Message))." (Get-FailureKind $_)) }
+        # A copy back in its place at once (it is not the running file, so the build can replace it): the
+        # shortcut opens the launcher at any moment, even after a PC switched off half-way.
+        try { Copy-Item -LiteralPath "$winExe.old" -Destination $winExe -Force -ErrorAction Stop }
+        catch { return (& $fail "the launcher's exe could not be set aside ($($_.Exception.Message -replace '\s+$', ''))." (Get-FailureKind $_)) }
     }
     $units = Read-KeyFile $unitsFile
     $parts = @(@{ Step = 3; Title = 'Building the engine (hle.exe)'; Dir = $repo; Key = 'Engine' },
@@ -2969,7 +3128,7 @@ function Invoke-Update {
         & $say ''
         & $say "$($part.Title): cargo build --locked --release in $($part.Dir)"
         $count = 0
-        Push-Location $part.Dir
+        Push-Location -LiteralPath $part.Dir
         try {
             & cargo build --locked --release --message-format json-render-diagnostics 2>&1 | ForEach-Object {
                 $line = ConvertTo-ToolLine $_
@@ -2997,10 +3156,11 @@ function Invoke-Update {
         [IO.File]::WriteAllLines($unitsFile, [string[]]@($units.Keys | Sort-Object | ForEach-Object { "$_=$($units[$_])" }), (New-Object Text.UTF8Encoding $false))
     } catch { }
     # The version replaced, kept for the way back (a build of the same files leaves what is kept as it is).
-    if ($moved -and $savedHle -and $savedWin) { Save-PreviousExes $say "$hleExe.bak" "$winExe.old" $oldHead $newHead }
+    if ($moved -and $savedHle -and $savedWin) { Save-PreviousExes $say "$hleExe.bak" "$winExe.old" "$shaders.bak" $oldHead $newHead }
     & $setState $progress.steps 'Done'
     if ($lockTaken) { Remove-Item -LiteralPath $shared -Recurse -Force -ErrorAction SilentlyContinue }
     if ($savedHle) { Remove-Item -LiteralPath "$hleExe.bak" -Force -ErrorAction SilentlyContinue }
+    Remove-Item -LiteralPath "$shaders.bak" -Recurse -Force -ErrorAction SilentlyContinue
     & $say ''
     & $say $(if ($EngineOnly) { 'The engine is built: target\release\hle.exe.' } else { "Updated to $(Get-ShortSha $newHead) and built. The launcher restarts now." })
     if ($writer) { $writer.Close() }
@@ -3052,7 +3212,7 @@ if ($PrintArgs) {
 if ($Facts) {
     $exe = Resolve-Exe $s
     $config = Get-ConfigPath $s
-    $exeCheck = Test-TitleExe $exe.Path (Get-ConfigValue $config 'game_dir')
+    $exeCheck = Test-TitleExe $exe.Path (Get-ConfigDir $config 'game_dir')
     if ($s.Exe -and $s.Exe -ne $exe.Path -and $exe.Path) {
         $exeCheck = New-Check $exeCheck.Level "$($exeCheck.Text) The path picked ($($s.Exe)) is not here: using $($exe.Path)."
     }
@@ -3072,9 +3232,10 @@ if ($Facts) {
     $built = Join-Path $repo "target\$build\hle.exe"
     $stop = Get-SmallerStop $s
     $blocked = $(if ($exeCheck.Level -eq 'bad') { "the game (not found yet: Browse on Home)" }
-        elseif (-not (Test-Path $built)) { "the engine to be built (target\$build\hle.exe)" }
+        elseif (-not (Test-Path -LiteralPath $built)) { "the engine to be built (target\$build\hle.exe)" }
         elseif ($configCheck.Level -eq 'bad') { "the settings file hle.toml ($($configCheck.Text))" }
         elseif ($stop) { $stop.Wait }
+        elseif ($disk = Get-MissingSavesDisk $s) { "the disk with your saves ($disk is not connected: plug it in, or pick another folder on the Saves tab)" }
         else { '' })
     $shown = [ordered]@{}
     foreach ($k in $tuning.Keys) { $shown[$k] = Get-TuneShown $k $preset }
@@ -3085,7 +3246,7 @@ if ($Facts) {
         exe = [ordered]@{ path = $exe.Path; from = $exe.From; level = $exeCheck.Level; text = $exeCheck.Text }
         config = [ordered]@{ path = $configPath; level = $configCheck.Level; text = $configCheck.Text }
         ffx = [ordered]@{ path = $ffx.Path; from = $ffx.From; level = $ffxCheck.Level; text = $ffxCheck.Text }
-        build = $build; built = [bool](Test-Path $built); preset = $preset; blocked = $blocked
+        build = $build; built = [bool](Test-Path -LiteralPath $built); preset = $preset; blocked = $blocked
         # What Automatic comes to on this PC, for the window's words: the display mode and the engine's copy.
         autoWindow = (Get-AutoWindow)
         autoBuild = (Resolve-Build @{ Build = 'auto' })
@@ -3198,13 +3359,13 @@ if (-not $window) {
     Write-Host 'The start window, target\release\hle-launcher.exe, is not built yet: building it now, once'
     Write-Host '(cargo build --locked --release in launcher\; a minute or two the first time).'
     $cargoBin = Join-Path $env:USERPROFILE '.cargo\bin'
-    if ((Test-Path $cargoBin) -and ($env:Path -notlike "*$cargoBin*")) { $env:Path = "$cargoBin;$env:Path" }
+    if ((Test-Path -LiteralPath $cargoBin) -and ($env:Path -notlike "*$cargoBin*")) { $env:Path = "$cargoBin;$env:Path" }
     if (-not (Get-Command cargo -ErrorAction SilentlyContinue)) {
         Write-Host 'cargo is not on this PC: README.md, Build, says what it needs.' -ForegroundColor Yellow
         exit 1
     }
     # Its own workspace, its target folder the repository's (launcher\.cargo\config.toml).
-    Push-Location (Join-Path $repo 'launcher')
+    Push-Location -LiteralPath (Join-Path $repo 'launcher')
     try { & cargo build --locked --release } finally { Pop-Location }
     $window = Join-Path $repo 'target\release\hle-launcher.exe'
     if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $window -PathType Leaf)) {
@@ -3212,5 +3373,9 @@ if (-not $window) {
         exit 1
     }
 }
-Start-Process -FilePath $window -ArgumentList @('-Settings', "`"$Settings`"") -WorkingDirectory $repo
+# (Not Start-Process: it finds nothing in a folder whose name has square brackets.)
+$open = New-Object Diagnostics.ProcessStartInfo $window, "-Settings `"$Settings`""
+$open.WorkingDirectory = $repo
+$open.UseShellExecute = $true
+$null = [Diagnostics.Process]::Start($open)
 exit 0

@@ -94,7 +94,10 @@ pub fn run(
     // The command line's console, else the one chosen in the settings menu
     // (kept beside the settings file), else the generic preset's by the
     // card's memory (`crate::preset`; Series X with `HLE_PRESET=off`).
-    let chosen = hle_system::settings::chosen_console(&hle_system::runtime::title().settings_file());
+    let changed = hle_system::settings::changes_started_with();
+    let console = console.filter(|_| !changed.newer("console"));
+    let chosen = hle_system::settings::chosen_console(&hle_system::runtime::title().settings_file())
+        .filter(|_| !changed.default("console"));
     hle_system::settings::console_from_command_line(console.is_some());
     let console = console.unwrap_or_else(|| match chosen {
         Some(true) => Console::SeriesS,
@@ -975,7 +978,9 @@ mod prompt_style_tests {
 /// The start options chosen in the settings menu (its own file beside the
 /// title's settings file, `hle_system::settings`): each variable the
 /// environment does not set is set from it, each budget the command line
-/// does not give is taken from it. Run before the advisor, mods and title.
+/// does not give is taken from it. What the launcher passed for an option
+/// changed in the game since is left out first
+/// (`hle_system::settings::changes_at_start`). Run before the advisor, mods and title.
 pub fn menu_choices(exe: &Path, stream: Option<u64>, card: Option<u64>) -> (Option<u64>, Option<u64>) {
     let Ok(cfg) = hle_core::Config::load() else { return (stream, card) };
     let title_dir = exe.parent().unwrap_or(Path::new("."));
@@ -983,7 +988,9 @@ pub fn menu_choices(exe: &Path, stream: Option<u64>, card: Option<u64>) -> (Opti
     let title = hle_system::runtime::Title::from_manifest(&manifest);
     let Ok(storage) = cfg.data_subdir(&format!("{:08X}/storage", title.id)) else { return (stream, card) };
     let settings = storage.with_file_name("settings.ini");
-    let value = |key: &str| hle_system::settings::menu_value(&settings, key);
+    let start = hle_system::settings::changes_at_start();
+    // (What the launcher has at its default is at it here too, whatever the file still says.)
+    let value = |key: &str| hle_system::settings::menu_value(&settings, key).filter(|_| !start.default(key));
     let vars: [(&str, &'static str, fn(&str) -> Option<&'static str>); 20] = [
         ("controls", "HLE_CONTROLS", |v| match v {
             "mnk" => Some("mnk"),
@@ -1090,7 +1097,9 @@ pub fn menu_choices(exe: &Path, stream: Option<u64>, card: Option<u64>) -> (Opti
         }
     }
     let budget = |key: &str| value(key).and_then(|v| crate::parse_budget_mb(&v).ok());
-    (stream.or_else(|| budget("stream_budget")), card.or_else(|| budget("card_budget")))
+    let [stream, card] = [("stream_budget", stream), ("card_budget", card)]
+        .map(|(key, given)| given.filter(|_| !start.newer(key)).or_else(|| budget(key)));
+    (stream, card)
 }
 
 /// The F10 menu's "FSR version" as `HLE_FSR_VERSION`: FSR 4 or FSR 3.1; Auto (or anything else)

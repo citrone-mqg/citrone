@@ -112,8 +112,9 @@ function libraryMessage(m) {
 let roomTimer = 0, roomFresh = false, roomSaid = 0;
 // "Start anyway" about the disk holds for this start, not for the next ones.
 const roomYes = () => Date.now() - roomSaid < 60000;
-// "Start anyway" holds for the same shortage of memory: Home's checks still say it, Play asks no more.
-const memorySaid = () => { try { return localStorage.getItem('hle-memory-said') || ''; } catch (e) { return ''; } };
+// "Start anyway" holds for that shortage of memory, whatever its numbers are by then: Home's checks still say
+// it, Play asks no more.
+const memoryShort = () => (mem && mem.short ? String(mem.short).replace(/\d+([.,]\d+)?/g, '#') : '');
 function roomGoOn() {
   clearTimeout(roomTimer);
   roomTimer = 0;
@@ -135,7 +136,7 @@ function libraryRoom() {
     return false;
   }
   roomFresh = false;
-  const disk = roomShort() && !roomYes(), memory = !!(mem && mem.short) && memorySaid() !== mem.short;
+  const disk = roomShort() && !roomYes(), memory = !!memoryShort() && store.getItem('hle-memory-said') !== memoryShort();
   if (!disk && !memory) return true;
   render();
   const part = (title, text, act, needs) => h('div', { class: 'strip warn' }, h('div', { class: 't' }, h('b', null, title), h('span', { class: 'whole' }, text), needs || null), act ? h('div', { class: 'a' }, act) : null);
@@ -146,7 +147,7 @@ function libraryRoom() {
       memory && mem ? part('Page file', upper(String(mem.short).replace(/^[^:]+:\s*/, '')), mem.canSet ? statusAct({ label: 'Set it', id: 'room-memory', onclick: () => closeModal(askPageSet) }) : null, mem.canSet ? needTags(true, false) : null) : null,
       h('p', { class: 'lead' }, 'You can start anyway. If it runs out, the game closes by itself; your saves are not touched.')],
     foot: () => [h('button', { class: 'ghost', id: 'room-no', onclick: () => closeModal() }, 'Not now'),
-      h('button', { class: 'primary', id: 'room-yes', onclick: () => { if (disk) roomSaid = Date.now(); if (memory) try { localStorage.setItem('hle-memory-said', mem.short); } catch (e) {} closeModal(startClick); } }, 'Start anyway')] });
+      h('button', { class: 'primary', id: 'room-yes', onclick: () => { if (disk) roomSaid = Date.now(); if (memory) store.setItem('hle-memory-said', memoryShort()); closeModal(startClick); } }, 'Start anyway')] });
   return false;
 }
 // The System page, at one of its sections.
@@ -334,7 +335,7 @@ function libraryPlace(o) {
   return h('div', { class: 'library-place' + (o.otherProfile ? ' warn' : '') }, o.zip ? h('span', null, 'From a zip.') : null, o.zip && o.otherProfile ? ' ' : null,
     o.otherProfile ? h('span', null, "Saved by another player's profile: left as they are, the game may not show them.") : null);
 }
-const backupWhy = dir => { const m = /-(auto|before-restore|before-copy|before-update|update)$/i.exec(String(dir)); return !m ? '' : { auto: 'before a start', 'before-restore': 'before a restore', 'before-copy': 'before a copy' }[m[1].toLowerCase()] || 'before an update'; };
+const backupWhy = dir => { const m = /-(auto|before-restore|before-copy|before-slots|before-update|update)$/i.exec(String(dir).replace(/[\\/]+$/, '')); return !m ? '' : { auto: 'before a start', 'before-restore': 'before a restore', 'before-copy': 'before a copy', 'before-slots': 'before a slot change' }[m[1].toLowerCase()] || 'before an update'; };
 // The backups by day, each with the name the player gave it. o: { busy, why, restore }
 function libraryBackups(sv, list, o) {
   if (!list.length) return null;
@@ -387,7 +388,7 @@ function photoNext() {
     const id = photoWant.shift();
     if (photoAsked.has(id)) continue;
     // No answer: the next ones have their turn, this one stays without its picture.
-    photoAsked.set(id, setTimeout(() => { photoAsked.delete(id); photoGone.add(id); photoNext(); }, 15000));
+    photoAsked.set(id, setTimeout(() => { photoAsked.delete(id); photoGone.add(id); photoShow(id); photoNext(); }, 15000));
     post('photo\n' + id);
   }
 }
@@ -427,8 +428,12 @@ function photoCame(id, url) {
 function photoShow(id) {
   const small = photoSmall.get(id);
   for (const e of document.querySelectorAll('.library-photo')) if (e.dataset.photo === id) photoFill(e, small);
+  const look = document.querySelector('.library-look'), src = photoBig.get(id) || small;
+  if (!look || libLook !== id) return;
   const big = document.getElementById('library-big');
-  if (big && libLook === id && (photoBig.get(id) || small)) { big.src = photoBig.get(id) || small; big.hidden = false; }
+  if (src && big) { big.src = src; big.hidden = false; }
+  else if (src) look.replaceChildren(h('img', { id: 'library-big', alt: '', src }));
+  else if (photoGone.has(id)) look.replaceChildren(h('span', { class: 'note' }, 'This picture could not be read.'));
 }
 function photoFill(e, url) {
   if (url && !e.querySelector('img')) e.prepend(h('img', { src: url, alt: '', draggable: 'false', class: still() ? null : 'came' }));
@@ -485,6 +490,8 @@ function photosPart() {
 let libLook = null;
 function photoOpen(id) {
   libLook = id;
+  // One that did not come before is asked for again.
+  photoGone.delete(id);
   if (!photoBig.has(id)) photoGet(id, true);
   const at = libPhotos.findIndex(p => p.id === id), p = libPhotos[at];
   dialog({ title: libWhen(p.when) || 'Photo', wide: true, photo: true,

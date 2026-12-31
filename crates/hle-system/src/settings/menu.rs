@@ -266,9 +266,15 @@ pub(super) fn series_s(s: &State) -> bool {
     }
 }
 
-/// Whether the command line fixed the console.
-pub(super) fn console_fixed() -> bool {
+/// Whether the command line chose the console.
+pub(super) fn console_passed() -> bool {
     super::CONSOLE_FROM_COMMAND_LINE.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Whether the command line fixed the console: not when it is the launcher's choice and it takes back
+/// what is changed here.
+pub(super) fn console_fixed() -> bool {
+    console_passed() && !super::changes::taken()
 }
 
 /// The see-through choices of the new look's background, in percent.
@@ -289,7 +295,9 @@ pub(super) fn set_see(s: &mut State, to: u8) {
 /// The other console for the next start.
 pub(super) fn switch_console(s: &mut State) {
     let to = !series_s(s);
-    set_value(s, "console", Some(if to { "series-s" } else { "series-x" }));
+    let word = if to { "series-s" } else { "series-x" };
+    set_value(s, "console", Some(word));
+    super::changes::note("console", word);
     println!("settings       menu: console at the next start -> {}", if to { "Series S" } else { "Series X" });
 }
 
@@ -1047,12 +1055,18 @@ pub(super) fn change(s: &mut State, o: usize, to: Pick) {
         "written when the player keeps it".to_owned()
     } else {
         s.file.set(def.key, text, def.page);
+        super::changes::note(def.key, text);
         match save(&s.path, &s.file.text()) {
             Ok(()) => format!("written to {}", s.path.display()),
             Err(e) => format!("not written to {} ({e})", s.path.display()),
         }
     };
     let opt = &mut s.opts[o];
+    if def.key == "frame_rate"
+        && let Some(rate) = to.map(|i| def.choices[i].value).or(opt.title)
+    {
+        hle_gpu::frame::lower_rate(rate as u32);
+    }
     let when = match opt.when(s.live) {
         w @ (When::Now | When::Reset) if !def.target.in_block() => {
             opt.running = to;

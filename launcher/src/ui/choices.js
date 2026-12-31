@@ -196,7 +196,7 @@ function choicesGo(it) {
   const hidden = ['graphics', 'settings'].includes(it.page) && !showAdvanced && !it.changed() && (it.advanced || rowIsAdvanced(it.id) || it.id === '#ffx');
   if (it.page === 'lab') { labPart = it.id.startsWith('eng:') ? 'engine' : 'game'; labGroup = ''; labOnlyChanged = false; }
   shut.delete(it.page + ':' + it.group);
-  if (hidden) { showAdvanced = true; try { localStorage.setItem('hle-advanced', '1'); } catch (e) { /* this window only */ } }
+  if (hidden) { showAdvanced = true; store.setItem('hle-advanced', '1'); }
   go(it.page);
   choicesAt = choicesTold(it.id) ? it.id : '';
   render();
@@ -238,6 +238,8 @@ function choicesFree(f) {
   changed();
 }
 
+// More than the 2x AMD FSR can make is asked of it, as the program saw (launcher.ps1, Get-Warnings).
+const choicesFramesCut = () => !['off', '2x'].includes(S.FrameGen) && !!facts && (facts.warnings || []).some(w => /^Frame generation: AMD FSR makes 2x/.test(w));
 // What stands in a choice's way on this PC, with what puts it right: the first that counts, or null.
 // { level: warn | note, text, acts: [{ id, label, click }], busy }
 function choicesTrouble(k) {
@@ -255,6 +257,7 @@ function choicesTrouble(k) {
     case 'Dlss': {
       const d = (facts && facts.dlss) || {};
       if (!nvidiaCard() || S.Dlss === 'off' || noUpscaling) return null;
+      if (dlssUsed()) return null;
       if (S.FrameGen !== 'off') return { level: 'note', text: 'With frame generation on, AMD FSR does the upscaling.' };
       if (!facts || d.path) return null;
       if (dlssGet && dlssGet.busy) return { busy: true, text: dlssGet.text };
@@ -266,13 +269,14 @@ function choicesTrouble(k) {
       if (noUpscaling) return { level: 'warn', text: 'It needs Upscaling on: as it is, no frames are added.', acts: [set('upscaling', 'Turn upscaling on', 'Fsr', 'quality')] };
       const f = files();
       if (f) return f.busy ? f : Object.assign(f, ffx.path || (ffxGet && ffxGet.level === 'bad') ? {} : { text: "It needs AMD's files, and they are not on this PC: as it is, no frames are added." });
+      if (choicesFramesCut()) return { level: 'note', text: 'AMD FSR makes 2x at most: it runs as 2x.', acts: [set('frames', 'Use 2x', 'FrameGen', '2x')] };
       return pc.vendor === 0x1002 ? { level: 'note', text: 'Turn AFMF off in AMD Software: the two do not work together.' } : null;
     }
     case 'AntiLag': return S.AntiLag === 'on' && S.FrameGen !== 'off' ? { level: 'warn', text: 'It waits while frame generation runs.', acts: [set('framegen', 'Turn frame generation off', 'FrameGen', 'off')] } : null;
     case 'Sharpening': return S.Sharpening !== 'off' && noUpscaling ? { level: 'warn', text: 'It works on an upscaled picture only, and Upscaling is off.', acts: [set('upscaling', 'Turn upscaling on', 'Fsr', 'quality')] } : null;
     case 'Hdr': return S.Hdr === 'on' && pc.hdr === false ? { level: 'warn', text: "Windows has HDR off on this screen. Turn it on in Windows' display settings, or the game stays without.", acts: [set('hdr', 'Turn it off here', 'Hdr', 'off')] } : null;
     case 'Output': case 'Console':
-      if (S.Console === 'series-s' && !['title', '1920x1080', '1664x936', '1280x720'].includes(S.Output)) {
+      if (S.Console === 'series-s' && !['', 'title', '1920x1080', '1664x936', '1280x720'].includes(outputSize())) {
         return { level: 'warn', text: k === 'Output' ? 'World detail Lower keeps memory for 1920x1080 or less.' : 'Lower keeps memory for 1920x1080 or less, and the resolution is above it.', acts: [set('size', 'Use 1920x1080', 'Output', '1920x1080')] };
       }
       return k === 'Console' && S.Console === 'series-x' && mb && mb < 11.5 * 1024 ? { level: 'warn', text: L(`High is made for cards with 14 GB, and this one has ${Math.round(mb / 1024)}.`, `Alto è fatto per schede con 14 GB, e questa ne ha ${Math.round(mb / 1024)}.`), acts: [set('world', 'Use Lower', 'Console', 'series-s')] } : null;
@@ -302,63 +306,32 @@ function choicesSays(k) {
   const t = choicesTrouble(k), out = [];
   if (t && t.busy) out.push(h('div', { class: 'choices-say busy', id: 'choices-say-' + id }, slice(20), h('span', { class: 'choices-text' }, t.text)));
   else if (t) out.push(choicesLine(t.level, id, t.text, t.acts));
-  const g = choicesInGame().find(x => x.k === k);
-  if (g) out.push(choicesLine('news', id + '-f10', [L('In the last match you set ', "Nell'ultima partita hai messo "), h('b', null, g.shown), '.'], [{ id: 'keep', label: 'Keep it', click: () => choicesKeep([g]) }],
-    h('button', { class: 'x', id: `choices-${id}-let`, 'aria-label': 'Leave it as it is here', title: 'Leave it as it is here', onclick: () => choicesLet([g]) }, '\u2715')));
+  const d = takenNow().find(x => x.k === k);
+  if (d) out.push(choicesTaken(d, id));
   return out;
 }
 
 // ---------------------------------------------------------------------------------------------
-// What was changed with F10 in the last match. Each start begins from the choices here, so what has a row
-// here is lost unless it is kept; the rest is in the game's own file, and stays.
-const CHOICES_F10 = {
-  frame_rate: ['FrameRate', { 30: 'title' }], upscaler_mode: ['Fsr', {}], upscaler: ['Fsr', { off: 'off' }], frame_generation: ['FrameGen', {}], antilag2: ['AntiLag', {}], upscaler_sharpening: ['Sharpening', {}],
-  exposure: ['Exposure', {}], hud_scale: ['HudScale', {}], hud_placement: ['HudPlacement', { 'screen edges': 'edges' }], texture_detail: ['TextureDetail', { '1 level down': '1', '2 levels down': '2' }],
-};
-const CHOICES_F10_NAMES = { upscaler: 'Upscaling', frame_generator: 'Frame generator', reflex: 'NVIDIA Reflex', first_person: 'First-person view', language: 'F10 menu language', display_mode: 'Display mode', stretch: 'Stretch to the window', stream_budget: 'Streaming memory',
-  card_budget: 'Card memory limit', controls: 'Controls', prompts: 'Button icons', skip_movies: 'Intro videos', sensitivity: 'Mouse sensitivity', invert_y: 'Invert mouse Y', vehicle_auto_center: 'Camera in a car', gamma: 'Gamma', perf_overlay: 'Performance overlay',
-  ds_triggers: 'Adaptive triggers', ds_haptics: 'HD vibration', fsr_version: 'FSR version', resolution: 'Resolution', skip_empty_lists: 'Skip empty GPU work' };
-let choicesLeft = { log: '', keys: [] };
-try { const v = JSON.parse(localStorage.getItem('hle-f10-left') || 'null'); if (v && Array.isArray(v.keys)) choicesLeft = v; } catch (e) { /* none put away */ }
-function choicesF10Value(k, map, v) {
-  v = String(v == null ? '' : v).trim();
-  if (has(map, v)) return map[v];
-  const o = offered(k).find(x => x[0].toLowerCase() === v.toLowerCase() || (v !== '' && !isNaN(Number(x[0])) && Number(x[0]) === Number(v)));
-  return o ? o[0] : null;
+// What was changed in the game: it is a choice here by now (taken.js), said under its row until it is put
+// away; the ones with no row here stay in the game's own files.
+function choicesTaken(d, id) {
+  const now = takenShown(d, 'now'), was = takenShown(d, 'was');
+  return choicesLine('news', id + '-f10', [L('Changed in the game: ', 'Cambiata in gioco: '), h('b', null, now), '.', was && was !== now ? L(` It was ${was}.`, ` Era ${was}.`) : ''], [{ id: 'back', label: 'Put it back', click: () => takenUndo([d]) }],
+    h('button', { class: 'x', id: `choices-${id}-let`, 'aria-label': 'Fine as it is', title: 'Fine as it is', onclick: () => takenAway([d]) }, '\u2715'));
 }
-// The ones a start would undo: { k, name, to, shown }.
-function choicesInGame() {
-  const list = !run && last && !last.preload && last.report && Array.isArray(last.report.f10) ? last.report.f10 : [], out = [];
-  for (const c of list) {
-    const m = c && has(CHOICES_F10, c.name) ? CHOICES_F10[c.name] : null, to = m && choicesF10Value(m[0], m[1], c.to);
-    if (!m || to == null || S[m[0]] === to || !rowShown(m[0]) || (choicesLeft.log === propKey() && choicesLeft.keys.includes(m[0]))) continue;
-    const at = out.findIndex(x => x.k === m[0]), it = { k: m[0], name: nameOf(m[0]), to, shown: choicesBare(presetShown(m[0], to)) };
-    // Turned off as a whole, the upscaler's own size no longer counts.
-    if (at < 0) out.push(it); else if (c.name === 'upscaler') out[at] = it;
-  }
-  return out;
-}
-function choicesKeep(list) {
-  for (const g of list) { S[g.k] = g.to; if (PLAN_KEYS.has(g.k)) planWanted = true; }
-  changed();
-}
-function choicesLet(list) {
-  choicesLeft = { log: propKey(), keys: [...(choicesLeft.log === propKey() ? choicesLeft.keys : []), ...list.map(g => g.k)] };
-  try { localStorage.setItem('hle-f10-left', JSON.stringify(choicesLeft)); } catch (e) { /* this window only */ }
-  render();
-}
+const CHOICES_F10_NAMES = { frame_generator: 'Frame generator', reflex: 'NVIDIA Reflex', first_person: 'First-person view', card_budget: 'Card memory limit', skip_movies: 'Intro videos', gamma: 'Gamma' };
 // The last match's drawer: all that was changed in it.
 function choicesMatchPart() {
   const list = last && !last.preload && last.report && Array.isArray(last.report.f10) ? last.report.f10.filter(c => c && c.name) : [];
   if (!list.length) return null;
   choicesAsk();
-  const lost = choicesInGame(), row1 = k => (carePic(k) ? picRow(k) : null), name = c => (has(CHOICES_F10, c.name) ? nameOf(CHOICES_F10[c.name][0]) : CHOICES_F10_NAMES[c.name] || (row1(c.name) || {}).label || careName(c.name));
+  const back = takenNow(), row1 = k => (carePic(k) ? picRow(k) : null), name = c => (has(TAKEN_ROWS, c.name) ? nameOf(TAKEN_ROWS[c.name][0]) : CHOICES_F10_NAMES[c.name] || (row1(c.name) || {}).label || careName(c.name));
   const said = v => (v === 'default' ? tr("the game's own") : v === 'on' ? tr('On') : v === 'off' ? tr('Off') : String(v));
   return h('div', { class: 'choices-f10', id: 'choices-f10' }, h('h3', null, 'Changed with F10'),
     list.slice(0, 12).map(c => h('div', { class: 'care-change' }, h('b', null, name(c)), c.from ? [h('span', null, said(c.from)), h('i', { 'aria-hidden': 'true' }, '\u2192')] : null, h('span', { class: 'to' }, said(c.to)))),
     list.length > 12 ? h('div', { class: 'note' }, L(`and ${list.length - 12} more`, `e altre ${list.length - 12}`)) : null,
-    lost.length ? h('div', { class: 'choices-f10foot' }, h('span', { class: 'note' }, L(`The next start goes back to what is set here${lost.length < list.length ? ' for ' + lost.map(g => tr(g.name)).join(', ') : ''}.`, `La prossima partenza torna a quello che c'è qui${lost.length < list.length ? ' per ' + lost.map(g => tr(g.name)).join(', ') : ''}.`)),
-      h('button', { class: 'ghost small', id: 'choices-f10-keep', onclick: () => choicesKeep(lost) }, lost.length === 1 ? 'Keep it' : 'Keep them')) : h('div', { class: 'note' }, 'The next start has them too.'));
+    h('div', { class: 'choices-f10foot' }, h('span', { class: 'note' }, 'The next start has them too.'),
+      back.length ? h('button', { class: 'ghost small', id: 'choices-f10-back', onclick: () => takenUndo(back) }, back.length === 1 ? 'Put it back' : 'Put them back') : null));
 }
 matchBody = (own => () => {
   const parts = own(), mine = choicesMatchPart();
@@ -430,7 +403,7 @@ function choicesGets() {
   const late = k => { const t = choicesTrouble(k); return t && (t.busy || t.level === 'warn') ? t.text : ''; };
   const up = S.Fsr === 'off' ? '' : late('Fsr');
   add('Fsr', dlssUsed() ? 'NVIDIA DLSS' : 'AMD FSR', up ? 'blocked' : S.Fsr === 'off' ? 'off' : 'on', up || renderSize());
-  add('FrameGen', 'Frame generation', S.FrameGen === 'off' ? 'off' : late('FrameGen') ? 'blocked' : 'on', S.FrameGen === 'off' ? '' : late('FrameGen') || L(`${S.FrameGen}: more frames shown, a little more delay.`, `${S.FrameGen}: più fotogrammi mostrati, un po' più di ritardo.`));
+  add('FrameGen', 'Frame generation', S.FrameGen === 'off' ? 'off' : late('FrameGen') ? 'blocked' : 'on', S.FrameGen === 'off' ? '' : late('FrameGen') || (choicesFramesCut() ? 'AMD FSR makes 2x at most: it runs as 2x.' : '') || L(`${S.FrameGen}: more frames shown, a little more delay.`, `${S.FrameGen}: più frame mostrati, un po' più di ritardo.`));
   if (rowShown('AntiLag')) add('AntiLag', 'AMD Anti-Lag 2', S.AntiLag === 'off' ? 'off' : late('AntiLag') ? 'blocked' : 'on', late('AntiLag'));
   add('Hdr', 'HDR', S.Hdr === 'off' ? 'off' : late('Hdr') ? 'blocked' : 'on', S.Hdr === 'off' ? '' : late('Hdr') ? 'Windows has HDR off on this screen.' : pc.nits > 0 ? L(`Up to ${pc.nits} nits, from the screen.`, `Fino a ${pc.nits} nit, dallo schermo.`) : '');
   if (pc.rt === false) out.push({ k: 'NoRayTracing', name: 'Ray tracing', state: 'blocked', text: 'This card has none.' });
@@ -493,7 +466,7 @@ function choicesAbout(id) {
   if (id === '#distance') return page1('Detail distance', choicesValue(id), null, 'How far out objects and grass keep their detail. At 0.5 it comes in to half. Less is less work for the card and the processor; some vehicles and the insides of buildings show up from closer too.', null, fact("The game's own", '1'), DIST_KEYS.join(', '));
   const first = offered(id)[0], s = choicesGets().find(x => x.k === id), name = choicesEngineName(id);
   return page1(nameOf(id), choicesValue(id), s && s.state !== 'forced' && s.text && !choicesTrouble(id) ? s : null, choicesHelp(id), null,
-    [fact('Default', choicesBare(optLabel(id, first, true))), fact('F10', has(F10_ROWS, id) ? { start: 'In the game too, until it closes', also: 'In the game too', wins: 'In the game too; what is set here goes first' }[F10_ROWS[id]] : ''), locks.has(id) ? fact('Locked', 'Presets leave it as it is') : null], name);
+    [fact('Default', choicesBare(optLabel(id, first, true))), fact('F10', inF10(id) ? 'In the game too: a change made there is kept here' : ''), locks.has(id) ? fact('Locked', 'Presets leave it as it is') : null], name);
 }
 function choicesPaneBody() {
   const about = choicesAt && choicesTold(choicesAt) ? choicesAbout(choicesAt) : null;
@@ -621,9 +594,9 @@ renderTab = (own => p => {
     }
   }
   if (['graphics', 'game'].includes(p) && !choicesFinding()) {
-    const lost = choicesInGame(), s = f.querySelector('.scroll');
-    if (lost.length > 1 && s) s.prepend(h('div', { class: 'choices-back', id: 'choices-back' }, h('span', null, L(`You changed ${choicesNames(lost.map(g => g.k))} in the last match. The next start goes back to what is set here.`, `Nell'ultima partita hai cambiato ${choicesNames(lost.map(g => g.k))}. La prossima partenza torna a quello che c'è qui.`)),
-      h('button', { class: 'ghost small', id: 'choices-back-keep', onclick: () => choicesKeep(lost) }, 'Keep them'), h('button', { class: 'x', id: 'choices-back-let', 'aria-label': 'Leave them as they are here', title: 'Leave them as they are here', onclick: () => choicesLet(lost) }, '\u2715')));
+    const mine = takenNow().filter(d => has(SPEC.options, d.k)), s = f.querySelector('.scroll');
+    if (mine.length > 1 && s) s.prepend(h('div', { class: 'choices-back', id: 'choices-back' }, h('span', null, L(`You changed ${choicesNames(mine.map(d => d.k))} in the game. The next start has them too.`, `In gioco hai cambiato ${choicesNames(mine.map(d => d.k))}. Valgono anche per la prossima partenza.`)),
+      h('button', { class: 'ghost small', id: 'choices-back-undo', onclick: () => takenUndo(mine) }, 'Put them back'), h('button', { class: 'x', id: 'choices-back-let', 'aria-label': 'Fine as they are', title: 'Fine as they are', onclick: () => takenAway(mine) }, '\u2715')));
   }
   if (choicesNew.size) setTimeout(choicesWatch, 0);
   return f;
@@ -654,13 +627,13 @@ let choicesEyes = null;
 const choicesAll = () => [...Object.keys(TABS).flatMap(p => (TABS[p].groups || []).flatMap(g => g[1])).filter(k => !k.startsWith('\u00a7')), ...(LAB || []).map(x => 'lab:' + x.key), ...(ENGINE || []).map(e => 'eng:' + e.key)];
 function choicesNewLook() {
   let known = null;
-  try { known = JSON.parse(localStorage.getItem('hle-known') || 'null'); } catch (e) { known = null; }
+  try { known = JSON.parse(store.getItem('hle-known') || 'null'); } catch (e) { known = null; }
   // The first time everything is known: a new copy has nothing new in it.
   if (!Array.isArray(known) || !known.length) { choicesNewKeep(); return; }
   const was = new Set(known);
   choicesNew = new Set(choicesAll().filter(k => !was.has(k)));
 }
-function choicesNewKeep() { try { localStorage.setItem('hle-known', JSON.stringify(choicesAll().filter(k => !choicesNew.has(k)))); } catch (e) { choicesNew = new Set(); } }
+function choicesNewKeep() { store.setItem('hle-known', JSON.stringify(choicesAll().filter(k => !choicesNew.has(k)))); }
 function choicesWatch() {
   if (choicesEyes) choicesEyes.disconnect();
   choicesEyes = new IntersectionObserver(list => {
@@ -689,12 +662,14 @@ renderNav = (own => () => {
 let choicesOwn = null;       // the last `ownPresets`' items
 let choicesOwnAt = '';       // the one open
 let choicesOwnName = '';
+let choicesOwnKept = '';     // the name being kept: the box is emptied once it is in the list
 let choicesOwnSure = '';
 let choicesOwnHad = null;    // the names there were when a file was asked for: the new one is then opened
 const CHOICES_NEVER = ['Exe', 'Config', 'FidelityFX', 'DataDir', 'More', 'LauncherLanguage', 'AutoBackup', 'Notify', 'CheckUpdates', 'KeepLogs', 'LogFile', 'FrameTimes', 'Build'];
 // Whether a value from a file is one this copy offers: anything else in it is left alone.
 function choicesValid(k, v) {
-  if (has(SPEC.options, k)) return offered(k).some(o => o[0] === v);
+  // (Also a value the game's menu has and no list here, as takenIn makes it one. The resolution: this screen's.)
+  if (has(SPEC.options, k)) return offered(k).some(o => o[0] === v) || (k !== 'Output' && takenValue(SPEC, k, v) === v);
   if (k === 'WarmPreset') return has(SPEC.warmPresets, v);
   if (v === 'default') return carePic(k) || !!careGame(k);
   const r = carePic(k) ? picRow(k) : careGame(k);
@@ -721,15 +696,14 @@ function choicesOwnUse(p) {
   post('by\npreset');
   for (const c of d.changes) if (!(run && careGameKey(c.key))) careSet(c.key, c.to, c.inside);
   presetPicked = '';
-  try { localStorage.removeItem('hle-preset'); } catch (e) { /* this window only */ }
+  store.removeItem('hle-preset');
   dialog(null);
 }
 const choicesClean = t => String(t).replace(/[^\p{L}\p{N} _.()+-]/gu, '').replace(/\s+/g, ' ').replace(/^[ .]+/, '').slice(0, 40);
 function choicesOwnSave() {
   const name = choicesClean(choicesOwnName).trim().replace(/\.+$/, '');
   if (!name) return;
-  choicesOwnName = '';
-  choicesOwnAt = name;
+  choicesOwnAt = choicesOwnKept = name;
   // What waits to be written goes first: the program copies the file.
   keepNow();
   post('ownPresetSave\n' + name);
@@ -782,6 +756,7 @@ function choicesMessage(m) {
   if (m.kind === 'facts') choicesLooked = JSON.stringify(S);
   if (m.kind !== 'ownPresets') return false;
   choicesOwn = (Array.isArray(m.items) ? m.items : []).filter(p => p && typeof p.name === 'string' && p.name && p.choices && typeof p.choices === 'object').slice(0, 200);
+  if (choicesOwnKept && choicesOwn.some(p => p.name.toLowerCase() === choicesOwnKept.toLowerCase())) choicesOwnName = choicesOwnKept = '';
   if (choicesOwnHad) { const p = choicesOwn.find(x => !choicesOwnHad.includes(x.name)); if (p) { choicesOwnAt = p.name; choicesOwnHad = null; } }
   render();
   return true;

@@ -19,6 +19,8 @@ const JOB: &str = "placeMove";
 const NAME: &str = "Moving Citrone";
 /// The folder a move is filling, kept until the move has ended.
 const HALF: &str = "PlaceMoving";
+/// The folder a copy that was moved came from, kept until it is gone.
+const OLD: &str = "PlaceOld";
 
 /// The copy is on its way to another folder.
 static MOVING: AtomicBool = AtomicBool::new(false);
@@ -54,9 +56,16 @@ fn waits() -> Option<&'static str> {
         Some("Not while the game runs: close it first.")
     } else if crate::window::files_busy() {
         Some("Not now: the caches are being emptied, or an update is running.")
+    } else if crate::window::getting() {
+        Some("Not now: a download is running.")
     } else {
-        crate::pc::holds()
+        crate::pc::tidying().or_else(crate::pc::holds)
     }
+}
+
+/// Whether a move was cut off half way, so that [`tidy`] has something to take away.
+pub(crate) fn half() -> bool {
+    care::kept(HALF).is_some_and(|k| !k.is_empty())
 }
 
 fn ask() {
@@ -70,7 +79,8 @@ fn ask() {
         return send(error(why));
     }
     later_run(move |hwnd| {
-        if let Some(picked) = care::ask_folder(hwnd, "Where to keep Citrone (a folder Citrone is made inside it)") {
+        let title = if crate::window::it() { "Dove tenere Citrone (dentro ci va una cartella Citrone)" } else { "Where to keep Citrone (a folder Citrone is made inside it)" };
+        if let Some(picked) = care::ask_folder(hwnd, title) {
             thread::spawn(move || go(&picked, &from));
         }
     });
@@ -89,11 +99,46 @@ fn target(picked: &Path, from: &Path, game: Option<&Path>) -> Result<PathBuf, St
         return Err("Pick a folder on a disk of this PC: not a USB stick, nor a network folder.".to_owned());
     }
     // What a move cut off half way (the window closed, the PC turned off) left there is ours: `go` starts it again.
-    let ours = care::kept(HALF).is_some_and(|k| crate::pc::same_path(Path::new(&k), &to));
+    let ours = noted(HALF).is_some_and(|(half, was)| crate::pc::same_path(&half, &to) && still_ours(&to, was));
     if !ours && fs::read_dir(&to).is_ok_and(|mut d| d.next().is_some()) {
         return Err("There is already a folder named Citrone there with something in it: pick another one.".to_owned());
     }
     Ok(to)
+}
+
+/// Writes down a folder of a move's, with when the launcher of the copy it comes from was built.
+fn note(key: &str, dir: &Path, copy: &Path) {
+    care::keep(key, &format!("{}|{}", dir.display(), built(copy)));
+}
+
+/// What [`note`] wrote.
+fn noted(key: &str) -> Option<(PathBuf, u64)> {
+    let mine = || paths().repo.as_deref().map_or(0, built);
+    care::kept(key).map(|k| read_note(&k, mine))
+}
+
+/// (One of before 1.0.2 has the folder alone: it was a copy of this one, `mine`.)
+fn read_note(kept: &str, mine: impl Fn() -> u64) -> (PathBuf, u64) {
+    match kept.split_once('|') {
+        Some((dir, was)) => (PathBuf::from(dir), was.parse().unwrap_or(0)),
+        None => (PathBuf::from(kept), mine()),
+    }
+}
+
+/// Whether the folder is still what the move left there: not the one this launcher runs from, nor one with the game or
+/// the saves put in it since, or another copy.
+fn still_ours(dir: &Path, was: u64) -> bool {
+    paths().repo.as_deref().is_some_and(|mine| as_left(dir, was, mine)) && precious(dir).is_none()
+}
+
+fn as_left(dir: &Path, was: u64, mine: &Path) -> bool {
+    dir.is_absolute() && dir.is_dir() && !inside(mine, dir) && [0, was].contains(&built(dir))
+}
+
+/// Whether what was written of a folder can go: the folder went, or is not the move's (any more). With its disk not here
+/// now, or a program in it, it stays for the next opening.
+fn done_with(dir: &Path, ours: bool, went: bool) -> bool {
+    crate::pc::drive_there(dir) && (went || !ours)
 }
 
 /// Whether `path` is `dir`, or in it.
@@ -122,7 +167,7 @@ fn go(picked: &Path, from: &Path) {
             care::job(JOB, NAME, Some(percent), &format!("{} copied", crate::pc::megabytes(done >> 20)), true, false, false);
         }
     };
-    care::keep(HALF, &to.to_string_lossy());
+    note(HALF, &to, from);
     let _ = fs::remove_dir_all(&to);
     let how = copy(from, &to, &|| care::cancelled(JOB), tell).and_then(|()| {
         keep_mark(&to).map_err(|e| format!("Not moved, Citrone is where it was: {e}."))?;
@@ -135,13 +180,21 @@ fn go(picked: &Path, from: &Path) {
         }
         crate::window::open_moved(&to, from).inspect_err(|_| {
             let _ = write_whole(&paths().settings, &old);
-        })
+        })?;
+        // (Its launcher waits for this one to close.)
+        crate::pc::card_follows(from, &to);
+        Ok(())
     });
-    if let Err(why) = how {
+    if how.is_err() {
         let _ = fs::remove_dir_all(&to);
+    }
+    // (What could not be taken away, its disk gone off or a file of it open, stays written down: `tidy`.)
+    if how.is_ok() || done_with(&to, true, !to.exists()) {
+        care::keep(HALF, "");
+    }
+    if let Err(why) = how {
         care::job(JOB, NAME, None, &why, false, true, false);
     }
-    care::keep(HALF, "");
     MOVING.store(false, Ordering::Release);
 }
 
@@ -222,15 +275,60 @@ pub(crate) fn drop_old(old: &Path) {
         return;
     }
     let old = old.to_path_buf();
+    note(OLD, &old, &old);
     thread::spawn(move || {
         // Once the closing launcher has let go of it: never in halves.
         for _ in 0..20 {
-            if in_use(&old).is_none() && (fs::remove_dir_all(&old).is_ok() || !old.exists()) {
-                return;
+            if gone(&old) {
+                return care::keep(OLD, "");
             }
             thread::sleep(Duration::from_millis(500));
         }
+        send(error(&format!(
+            "Citrone was moved, but a program still has its old folder open: {}. It is taken away the next time Citrone opens, or delete it by hand.",
+            old.display()
+        )));
     });
+}
+
+/// Takes the folder away, unless a program in it runs; whether it is gone.
+fn gone(dir: &Path) -> bool {
+    !dir.exists() || (in_use(dir).is_none() && (fs::remove_dir_all(dir).is_ok() || !dir.exists()))
+}
+
+/// When the launcher in a copy was built, in seconds: a copy that was moved has the same, another one put there since
+/// has not. 0 with none.
+fn built(dir: &Path) -> u64 {
+    let exe = dir.join("target").join("release").join("hle-launcher.exe");
+    let when = fs::metadata(exe).and_then(|m| m.modified()).ok();
+    when.and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs())
+}
+
+/// At the opening: what a move cut off half way (the window closed, the PC turned off) left in the new folder, and an old
+/// folder that could not go before, are taken away.
+pub(crate) fn tidy() {
+    if paths().repo.is_none() {
+        return;
+    }
+    if clear(HALF, |d| d.file_name().is_some_and(|n| n == "Citrone")) {
+        send(error("The move of Citrone was cut off: it is where it was, and its half copy was taken away."));
+    }
+    // (`drop_old` is at it now, when this launcher was opened by the move.)
+    if args().drop.is_none() {
+        clear(OLD, |_| true);
+    }
+}
+
+/// Takes away the folder written down, if it still is what the move left there, and then what was written of it. Whether
+/// it was taken away.
+fn clear(key: &str, one: impl Fn(&Path) -> bool) -> bool {
+    let Some((dir, was)) = noted(key) else { return false };
+    let ours = one(&dir) && still_ours(&dir, was);
+    let went = ours && gone(&dir);
+    if done_with(&dir, ours, went) {
+        care::keep(key, "");
+    }
+    went
 }
 
 #[cfg(test)]
@@ -278,6 +376,26 @@ mod tests {
         assert!(why(&d.join("Full")).contains("something in it"));
         assert_eq!(target(&d.join("Free"), &from, Some(&game)).unwrap(), d.join("Free").join("Citrone"));
         fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// A half copy on a disk that went off is known for ours when the disk is back; another copy put there since is not.
+    #[test]
+    fn a_half_copy_stays_written_down_until_it_is_gone() {
+        let d = temp("half");
+        let (half, mine) = (d.join("Citrone"), d.join("mine"));
+        let exe = half.join("target").join("release").join("hle-launcher.exe");
+        fs::create_dir_all(exe.parent().unwrap()).unwrap();
+        assert_eq!(read_note(r"D:\Citrone|12", || 7), (PathBuf::from(r"D:\Citrone"), 12));
+        assert_eq!(read_note(r"D:\Citrone", || 7), (PathBuf::from(r"D:\Citrone"), 7));
+        // Cut off before the launcher in it, then after it.
+        assert!(as_left(&half, 5, &mine) && !as_left(&half, 5, &half.join("x")) && !as_left(&d.join("none"), 5, &mine));
+        fs::write(&exe, b"x").unwrap();
+        assert!(as_left(&half, built(&half), &mine) && !as_left(&half, 5, &mine));
+        // Its disk not here, or a program in it: written down still.
+        let away = Path::new(r"\\?\Volume{00000000-0000-0000-0000-000000000000}\Citrone");
+        assert!(!done_with(away, false, false) && !done_with(away, true, true) && !done_with(&half, true, false));
+        assert!(done_with(&half, true, true) && done_with(&half, false, false));
+        let _ = fs::remove_dir_all(&d);
     }
 
     #[test]

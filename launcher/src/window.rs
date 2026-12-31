@@ -12,7 +12,7 @@ use std::os::windows::io::AsRawHandle;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
-use std::sync::atomic::{AtomicIsize, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering};
 use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -127,7 +127,7 @@ static PATHS: OnceLock<Paths> = OnceLock::new();
 static WINDOW: AtomicIsize = AtomicIsize::new(0);
 /// What goes to the page next.
 static OUTBOX: Mutex<Vec<String>> = Mutex::new(Vec::new());
-static RUN: Mutex<Run> = Mutex::new(Run { pid: 0, log: None, temp_log: None });
+static RUN: Mutex<Run> = Mutex::new(Run { pid: 0, log: None });
 /// What the page asks `launcher.ps1` and is answered with JSON: one of each at a time.
 static FACTS: Mutex<Job> = Mutex::new(Job::IDLE);
 static MEMORY: Mutex<Job> = Mutex::new(Job::IDLE);
@@ -136,6 +136,10 @@ static NV_HEAP: Mutex<Job> = Mutex::new(Job::IDLE);
 static PLAN: Mutex<Job> = Mutex::new(Job::IDLE);
 static UPDATE_CHECK: Mutex<Job> = Mutex::new(Job::IDLE);
 static SETUP_FACTS: Mutex<Job> = Mutex::new(Job::IDLE);
+/// A start under way, before its process is there (the backup of the saves, first).
+static STARTING: AtomicBool = AtomicBool::new(false);
+/// The saves are being copied, put back or moved.
+static SAVING: AtomicBool = AtomicBool::new(false);
 /// What runs once at a time, and keeps Start back while it runs.
 static BUSY: Mutex<Busy> = Mutex::new(Busy { ffx: false, dlss: false, getting: false, pagefile: false, emptying: false, updating: false });
 /// The cache folder as `-Caches` last said it (Open the folder).
@@ -146,9 +150,8 @@ static LATER: Mutex<Vec<Later>> = Mutex::new(Vec::new());
 /// The start that runs (pid 0: none) and its log.
 struct Run {
     pid: u32,
+    /// In the logs folder, or one of its own in the temporary folder (Log file off): gone at the next start.
     log: Option<PathBuf>,
-    /// The log was one of its own in the temporary folder (Log file off): gone at the next start.
-    temp_log: Option<PathBuf>,
 }
 
 /// A question to `launcher.ps1` running, and asked again meanwhile (then it runs once more after).
@@ -368,8 +371,9 @@ fn set_zoom(hwnd: HWND, pct: &str) {
 }
 
 /// The window is one: a second start brings the one open forwards and leaves, since WebView2 keeps
-/// its data in one folder and two of them on it cannot both start. True when another one is open.
-fn another_is_open() -> bool {
+/// its data in one folder and two of them on it cannot both start. True when another one is open. `tell`: says so
+/// when the one that comes forward is not this copy's (an older version's, a copy in another folder), or none does.
+fn another_is_open(tell: bool) -> bool {
     // SAFETY: a named mutex of this program's, kept for as long as the process runs (Windows drops
     // it then); the handle is not to be closed by this one.
     unsafe {
@@ -380,11 +384,67 @@ fn another_is_open() -> bool {
             return false;
         }
         let _ = CloseHandle(m);
-        if let Ok(hwnd) = FindWindowW(w!("hle-launcher"), PCWSTR::null()) && !hwnd.is_invalid() {
+        // It may be opening its window still, or closing: looked for during three seconds.
+        let window = || FindWindowW(w!("hle-launcher"), PCWSTR::null()).ok().filter(|h| !h.is_invalid());
+        let mut open = window();
+        for _ in 0..15 {
+            if open.is_some() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(200));
+            open = window();
+        }
+        let Some(hwnd) = open else {
+            if tell {
+                say(if it() {
+                    "Citrone si sta già aprendo, o si sta chiudendo: riprova fra un momento."
+                } else {
+                    "Citrone is opening already, or closing: try again in a moment."
+                });
+            }
+            return true;
+        };
+        if IsIconic(hwnd).as_bool() {
             let _ = ShowWindow(hwnd, SW_RESTORE);
-            let _ = SetForegroundWindow(hwnd);
+        }
+        let _ = SetForegroundWindow(hwnd);
+        if tell
+            && let Some(exe) = program_of(hwnd)
+            && std::env::current_exe().is_ok_and(|me| !same_file(&me, &exe))
+        {
+            say(&if it() {
+                format!("È aperta un'altra copia del launcher:\n{}\n\nChiudi quella finestra, poi apri di nuovo questa.", exe.display())
+            } else {
+                format!("Another copy of the launcher is open:\n{}\n\nClose that window, then open this one again.", exe.display())
+            });
         }
         true
+    }
+}
+
+/// Whether two paths name the same file: also through a link (a folder kept on another disk), which one of them has
+/// followed and the other not.
+fn same_file(a: &Path, b: &Path) -> bool {
+    crate::pc::same_path(a, b) || matches!((fs::canonicalize(a), fs::canonicalize(b)), (Ok(a), Ok(b)) if a == b)
+}
+
+/// The program a window belongs to.
+fn program_of(hwnd: HWND) -> Option<PathBuf> {
+    use windows::Win32::System::Threading::{PROCESS_NAME_WIN32, QueryFullProcessImageNameW};
+    use windows::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId;
+    // SAFETY: plain queries; the process opened only to read its name, and closed.
+    unsafe {
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        if pid == 0 {
+            return None;
+        }
+        let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+        let mut buf = [0u16; 1024];
+        let mut len = buf.len() as u32;
+        let read = QueryFullProcessImageNameW(h, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut len).is_ok();
+        let _ = CloseHandle(h);
+        read.then(|| PathBuf::from(String::from_utf16_lossy(&buf[..len as usize])))
     }
 }
 
@@ -396,7 +456,7 @@ pub(crate) fn run(args: Args, paths: Paths) -> i32 {
         if let Some(pid) = after {
             wait_for_process(pid, AFTER_AT_MOST);
         }
-        return uninstall_now(&dir);
+        return uninstall_now(&dir, args.italian);
     }
     let asked_uninstall = args.uninstall;
     let _ = ARGS.set(args);
@@ -408,7 +468,7 @@ pub(crate) fn run(args: Args, paths: Paths) -> i32 {
         wait_for_process(pid, AFTER_AT_MOST);
     }
     remove_old_exe();
-    remove_old_temp_logs();
+    remove_old_temp_logs(true);
     // An installed copy keeps its entry in Windows' installed apps (written again at each opening, so a copy
     // updated, moved, or installed by an older setup, has it with its version and folder).
     if shot.is_none()
@@ -417,7 +477,7 @@ pub(crate) fn run(args: Args, paths: Paths) -> i32 {
     {
         let _ = register_installed(&repo);
     }
-    if shot.is_none() && another_is_open() {
+    if shot.is_none() && another_is_open(true) {
         return 0;
     }
     if let Some(old) = self::args().drop.as_deref().filter(|_| shot.is_none()) {
@@ -455,15 +515,7 @@ pub(crate) fn run(args: Args, paths: Paths) -> i32 {
         // The driver's shader cache for hle.exe read ahead while Home waits (drivercache.rs).
         if self::paths().repo.is_some() {
             let p = self::paths();
-            let settings = crate::read_choices(&p.settings, p.settings_given).unwrap_or_default();
-            crate::drivercache::start(
-                choice(&settings, "DriverCache"),
-                choice(&settings, "More"),
-                hle_private_bytes().is_some(),
-                local_dir(),
-                p.logs.clone(),
-                local_time(false),
-            );
+            read_driver_cache(&crate::read_choices(&p.settings, p.settings_given).unwrap_or_default());
         }
     }
     if shot.is_some() {
@@ -485,6 +537,18 @@ pub(crate) fn run(args: Args, paths: Paths) -> i32 {
         Some(_) => 1,
         None => 0,
     }
+}
+
+/// The driver's shader cache read ahead as these choices say, in place of a reading under way.
+fn read_driver_cache(settings: &str) {
+    crate::drivercache::start(
+        choice(settings, "DriverCache"),
+        choice(settings, "More"),
+        hle_private_bytes().is_some(),
+        local_dir(),
+        paths().logs.clone(),
+        local_time(false),
+    );
 }
 
 /// Waits (at most `limit`) for a process to end: the window an update replaces.
@@ -577,20 +641,30 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpar
             LRESULT(0)
         }
         // Closed by the player (the X, Alt+F4, the taskbar) while the game runs: minimized instead,
-        // so the game's report, measurements and proposals are kept. A second close within 3 s
-        // closes it anyway. The window's own closes (WM_CLOSE posted) never come here.
-        WM_SYSCOMMAND if wparam.0 & 0xFFF0 == SC_CLOSE as usize && lock(&RUN).pid != 0 && args().shot.is_none() => {
+        // so the game's report, measurements and proposals are kept, and a notification says so. A second
+        // close within 10 s closes it anyway. The window's own closes (WM_CLOSE posted) never come here.
+        WM_SYSCOMMAND if wparam.0 & 0xFFF0 == SC_CLOSE as usize && started_here() && args().shot.is_none() => {
             static LAST: Mutex<Option<Instant>> = Mutex::new(None);
-            let mut last = lock(&LAST);
-            if last.is_some_and(|t| t.elapsed() < Duration::from_secs(3)) {
-                *last = None;
-                drop(last);
+            if lock(&LAST).take().is_some_and(|t| t.elapsed() < Duration::from_secs(10)) {
                 // SAFETY: this window, on its thread.
                 return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
             }
-            *last = Some(Instant::now());
+            *lock(&LAST) = Some(Instant::now());
             // SAFETY: this window.
             let _ = unsafe { ShowWindow(hwnd, SW_MINIMIZE) };
+            if it() {
+                notify("Citrone resta aperto", "Tiene il resoconto della partita per quando esci dal gioco. Per chiuderlo lo stesso, chiudilo di nuovo entro 10 secondi.");
+            } else {
+                notify("Citrone stays open", "It keeps the match's report for when you quit the game. To close it anyway, close it again within 10 seconds.");
+            }
+            LRESULT(0)
+        }
+        // Closed while it works at something that would stop half way: asked first.
+        WM_SYSCOMMAND if wparam.0 & 0xFFF0 == SC_CLOSE as usize && args().shot.is_none() && cut_by_closing().is_some() => {
+            if cut_by_closing().is_none_or(|text| ask_yes(Some(hwnd), "Citrone", &text)) {
+                // SAFETY: this window, on its thread.
+                return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
+            }
             LRESULT(0)
         }
         WM_SETFOCUS => {
@@ -740,7 +814,34 @@ pub(crate) fn later_run(f: impl FnOnce(HWND) + Send + 'static) {
 
 /// Whether the game runs: started here, or open from before (an earlier window's).
 pub(crate) fn game_runs() -> bool {
-    lock(&RUN).pid != 0 || hle_private_bytes().is_some()
+    started_here() || hle_private_bytes().is_some()
+}
+
+/// A start of this window's: the game, or what comes before it.
+fn started_here() -> bool {
+    lock(&RUN).pid != 0 || STARTING.load(Ordering::Acquire)
+}
+
+/// What closing the window now would leave half done, as the question before it.
+fn cut_by_closing() -> Option<String> {
+    let updating = lock(&BUSY).updating;
+    let (en, it_) = if updating && paths().repo.is_none() {
+        // (The first installation runs in this very program, an update beside it.)
+        ("Citrone is being installed. Closed now, the installation stops half way and Citrone is not installed.", "Citrone si sta installando. Se chiudi adesso l'installazione si ferma a metà e Citrone non viene installato.")
+    } else if updating {
+        ("Citrone is being updated. Closed now, the update goes on out of sight and Citrone does not open again at its end.", "Citrone si sta aggiornando. Se lo chiudi adesso l'aggiornamento continua di nascosto, e alla fine Citrone non si riapre.")
+    } else if crate::place::moving() {
+        ("Citrone is being moved. Closed now, the move stops half way and Citrone stays where it was.", "Citrone si sta spostando. Se lo chiudi adesso lo spostamento si ferma a metà e Citrone resta dov'era.")
+    } else if crate::pc::holds().is_some() && !crate::pc::cleaning() {
+        ("The caches are being moved. Closed now, the move stops half way and they stay where they were.", "Le cache si stanno spostando. Se chiudi adesso lo spostamento si ferma a metà e restano dov'erano.")
+    } else if SAVING.load(Ordering::Acquire) {
+        ("Your saves are being copied. Closed now, the copy stops half way.", "Si stanno copiando i tuoi salvataggi. Se chiudi adesso la copia si ferma a metà.")
+    } else if crate::care::at_work() && !crate::pc::cleaning() {
+        ("Citrone is still at work. Closed now, what it is doing stops half way.", "Citrone sta ancora lavorando. Se lo chiudi adesso quello che sta facendo si ferma a metà.")
+    } else {
+        return None;
+    };
+    Some(if it() { format!("{it_}\n\nLo chiudo lo stesso?") } else { format!("{en}\n\nClose it anyway?") })
 }
 
 /// What waited for `WM_LATER`, on the window's thread, outside the page's own message.
@@ -790,19 +891,20 @@ fn start_webview(hwnd: HWND) -> Result<()> {
 
 /// No WebView2: said, with what starts the title without the window; the photograph only writes why.
 fn no_webview(hwnd: HWND, why: &str) {
+    const WEBVIEW2: &str = "https://developer.microsoft.com/microsoft-edge/webview2/";
     if let Some(png) = &args().shot {
         let _ = fs::write(format!("{}.txt", png.display()), format!("WebView2 did not start: {why}\n"));
     } else if it() {
         say(&format!(
-            "La pagina di questa finestra ha bisogno di Edge WebView2 Runtime (Windows 11 ce l'ha; su Windows 10 va installato), \
-             e non è partito: {why}\n\nSenza la finestra, scripts\\launcher.ps1 -Run avvia il gioco con le scelte tenute \
-             (README.md, How to run it)."
+            "La pagina di questa finestra ha bisogno di WebView2 di Microsoft (Windows 11 ce l'ha; su Windows 10 a volte manca), \
+             e non è partito: {why}\n\nSi installa da {WEBVIEW2} (Evergreen Bootstrapper), poi riapri Citrone.\n\nSenza la finestra, \
+             scripts\\launcher.ps1 -Run avvia il gioco con le scelte tenute."
         ));
     } else {
         say(&format!(
-            "This window's page needs the Edge WebView2 Runtime (Windows 11 has it; Windows 10 needs it installed), \
-             and it did not start: {why}\n\nWithout the window, scripts\\launcher.ps1 -Run starts the title with the choices kept \
-             (README.md, How to run it)."
+            "This window's page needs Microsoft's WebView2 (Windows 11 has it; some Windows 10 do not), and it did not \
+             start: {why}\n\nIt installs from {WEBVIEW2} (Evergreen Bootstrapper); then open Citrone again.\n\nWithout the window, \
+             scripts\\launcher.ps1 -Run starts the game with the choices kept."
         ));
     }
     // SAFETY: this window, on its thread.
@@ -874,7 +976,7 @@ fn show_page(hwnd: HWND, controller: ICoreWebView2Controller) -> Result<()> {
         webview.add_NewWindowRequested(&new_window, &mut token)?;
         VIEW.with_borrow_mut(|v| *v = Some((controller.clone(), webview.clone())));
         fit(hwnd, false);
-        let page = HSTRING::from(crate::page());
+        let page = HSTRING::from(crate::page(&crate::kept::for_page()));
         webview.NavigateToString(PCWSTR(page.as_ptr()))?;
     }
     Ok(())
@@ -973,17 +1075,28 @@ fn on_message(text: &str) {
         "save" => {
             let p = &paths().settings;
             let old = fs::read_to_string(p).ok();
-            send(match write_whole(p, rest) {
+            let written = write_whole(p, rest);
+            crate::taken::choices_written(written.is_ok());
+            send(match written {
                 Ok(()) => {
-                    crate::care::saved(old.as_deref(), rest);
+                    let old = old.as_deref().unwrap_or_default();
+                    crate::care::saved(Some(old).filter(|o| !o.is_empty()), rest);
+                    let other = |key: &str| !choice(old, key).eq_ignore_ascii_case(&choice(rest, key));
+                    if other("DriverCache") && !started_here() {
+                        read_driver_cache(rest);
+                    }
+                    if other("Exe") {
+                        thread::spawn(pc_again);
+                    }
                     r#"{"kind":"saved"}"#.to_string()
                 }
-                Err(e) => error(&format!("The choices could not be kept in {}: {e}", p.display())),
+                Err(e) => format!(r#"{{"kind":"notSaved","text":{}}}"#, json_str(&format!("The choices could not be kept in {}: {e}", p.display()))),
             });
         }
         "view" => {
             let _ = write_whole(&paths().view, rest);
         }
+        "keep" => crate::kept::keep(rest),
         "facts" => run_job(&FACTS, facts_now),
         // Search again: the copy found before is forgotten (launcher.ps1 keeps it in
         // %LOCALAPPDATA%\hle\game-found.txt), then looked for anew.
@@ -998,10 +1111,10 @@ fn on_message(text: &str) {
         "nvHeap" => run_job(&NV_HEAP, nv_heap_now),
         "nvHeapSet" => drop(nv_heap_change(true)),
         "nvHeapRemove" => drop(nv_heap_change(false)),
-        // Not while a start runs (the count runs hle.exe too), nor for a photograph: answered with
+        // Not while a start runs (the game writes what it counts), nor for a photograph: answered with
         // no count.
         "plan" => {
-            if lock(&RUN).pid == 0 && args().shot.is_none() {
+            if !started_here() && args().shot.is_none() {
                 run_job(&PLAN, plan_now);
             } else {
                 send(r#"{"kind":"plan","plan":null}"#.to_string());
@@ -1041,7 +1154,15 @@ fn on_message(text: &str) {
             let (more, config) = rest.split_once('\n').unwrap_or((rest, ""));
             saves_job(more.to_string(), config.trim().to_string(), None);
         }
-        "savesBackup" | "savesCopy" | "savesRestore" | "savesSlotMove" | "savesSlotPut" | "savesUndo" => saves_change(what, rest),
+        "savesBackup" | "savesCopy" | "savesRestore" | "savesSlotMove" | "savesSlotPut" | "savesUndo" => {
+            if !SAVING.swap(true, Ordering::AcqRel) {
+                let (what, rest) = (what.to_owned(), rest.to_owned());
+                thread::spawn(move || {
+                    saves_change(&what, &rest);
+                    SAVING.store(false, Ordering::Release);
+                });
+            }
+        }
         "savesOpen" => saves_open(rest.trim()),
         "setupOpen" => later(Later::Installed { dir: setup_dir() }),
         // Uninstall (the page asked first): not while the game runs, only for a copy [`removable`].
@@ -1080,6 +1201,9 @@ fn on_message(text: &str) {
         "iconReset" => later(Later::IconReset),
         "start" => start(false),
         "preload" => start(true),
+        "lastGet" => {
+            thread::spawn(|| send(format!(r#"{{"kind":"last","last":{}}}"#, last_json())));
+        }
         "stop" => stop(),
         "open" => open(rest.trim()),
         "keepLogsPlan" => keep_logs_job(rest, false),
@@ -1097,7 +1221,7 @@ fn on_message(text: &str) {
         }
         "keepLogsNow" => keep_logs_job(rest, true),
         // Is a game open that this window did not start (an earlier window's)?
-        "gameOpen" => send(format!(r#"{{"kind":"gameOpen","open":{}}}"#, lock(&RUN).pid == 0 && hle_private_bytes().is_some())),
+        "gameOpen" => send(format!(r#"{{"kind":"gameOpen","open":{}}}"#, !started_here() && hle_private_bytes().is_some())),
         "labGet" => send(lab_state(None)),
         "picGet" => send(picture_state(None)),
         "picSet" => {
@@ -1115,7 +1239,8 @@ fn on_message(text: &str) {
         // The other modules', asked in turn: the first that knows the message takes it.
         _ => {
             let data: Vec<&str> = rest.lines().collect();
-            let _ = crate::care::message(what, &data)
+            let _ = crate::taken::message(what, rest)
+                || crate::care::message(what, &data)
                 || crate::place::message(what)
                 || crate::pc::message(what, &data)
                 || crate::library::message(what, &data)
@@ -1128,7 +1253,30 @@ fn on_message(text: &str) {
 /// The start under way, or the last one: its log.
 pub(crate) fn last_log() -> Option<PathBuf> {
     let log = lock(&RUN).log.clone();
-    log.or_else(|| newest_log(&paths().logs))
+    // (One of its own in the temporary folder may be gone since.)
+    if started_here() { log } else { log.filter(|l| l.is_file()).or_else(newest_start) }
+}
+
+/// The log of the last start before this window: in the logs folder, or the one kept in the temporary folder.
+fn newest_start() -> Option<PathBuf> {
+    let when = |p: &PathBuf| fs::metadata(p).and_then(|m| m.modified()).ok();
+    [newest_log(&paths().logs), old_temp_logs().pop()].into_iter().flatten().max_by_key(when)
+}
+
+/// The last start for the page: its log, the end of it, how that game went and, when its log says how it
+/// ended, why (no window may have been there to see it). Nothing of a game that runs: it is still writing.
+fn last_json() -> String {
+    let Some(log) = last_log() else { return "null".to_owned() };
+    let report = if game_runs() { None } else { crate::report::read(&log) };
+    let mut end = String::new();
+    if let Some((r, code)) = report.as_ref().and_then(|r| r.exit.map(|code| (r, code))) {
+        // How long it was open, by its log's own times.
+        let open = |m: fs::Metadata| m.modified().ok()?.duration_since(m.created().ok()?).ok();
+        let seconds = fs::metadata(&log).ok().and_then(open).map_or(0, |d| d.as_secs());
+        end = format!(r#","code":{code},"exit":{code},"seconds":{seconds},"why":{}"#, crate::care::told(r, seconds));
+    }
+    let report = report.map_or("null".to_owned(), |r| crate::report::json(&r, &crate::report::path_beside(&log)));
+    format!(r#"{{"log":{},"tail":{},"report":{report}{end}}}"#, json_path(&log), json_lines(&read_tail(&log, 10)))
 }
 
 /// Makes the log pack on its own thread, tells the page, and shows the zip in Explorer. `playing` (Ctrl+F12):
@@ -1138,7 +1286,7 @@ pub(crate) fn log_pack(playing: bool) {
     use windows::Win32::System::Diagnostics::Debug::MessageBeep;
     use windows::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL};
     static PACKING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-    if !playing && lock(&RUN).pid != 0 {
+    if !playing && game_runs() {
         return send(error("Not while the game runs: quit it first."));
     }
     let Some(log) = last_log() else {
@@ -1224,25 +1372,27 @@ fn log_about() -> String {
     )
 }
 
-/// The game's own settings file (`<data>\<title>\settings.ini`, beside its saves) for the
-/// choices as they stand, or why there is none yet.
+/// The game's own settings file (`<data>\<title>\settings.ini`, beside its saves) for the choices as they
+/// stand; before the first start, where the game will look for it. An error when the choices cannot be read, or
+/// the folder picked for the saves is not there (a disk taken out).
 pub(crate) fn game_settings_file() -> std::result::Result<PathBuf, String> {
     let p = paths();
     let settings = crate::read_choices(&p.settings, p.settings_given)?;
     let data = data_folder(&settings);
-    match title_in(&data) {
-        Some(title) => Ok(data.join(title).join("settings.ini")),
-        None => Err(format!(
-            "No game folder in {} yet: the game makes its settings file at its first start. Start it once, then come back.",
-            data.display()
-        )),
+    let own = choice(&settings, "DataDir");
+    if !own.is_empty() && !Path::new(&own).is_dir() {
+        return Err(format!("{own} is not there."));
     }
+    Ok(data.join(title_in(&data).unwrap_or_else(|| TITLE.to_owned())).join("settings.ini"))
 }
+
+/// The game's title id, the name of its folder in the data folder.
+pub(crate) const TITLE: &str = "7952987A";
 
 /// The Lab as it stands, for the page: the file, its values, whether the game runs (then nothing
 /// is changed), and how the last change went.
 fn lab_state(said: Option<std::result::Result<String, String>>) -> String {
-    let running = lock(&RUN).pid != 0;
+    let running = game_runs();
     let (file, values, why) = match game_settings_file() {
         Ok(f) => {
             let text = fs::read_to_string(&f).unwrap_or_default();
@@ -1284,7 +1434,7 @@ fn title_values(settings_file: &Path) -> String {
 
 /// Sets one Lab setting in the game's settings file, with the game closed.
 fn lab_set(key: &str, value: &str) -> std::result::Result<String, String> {
-    if lock(&RUN).pid != 0 {
+    if game_runs() {
         return Err("The game is running: close it first (it keeps its own copy of the settings).".to_owned());
     }
     if !crate::lab::allowed(key, value) {
@@ -1301,7 +1451,7 @@ fn lab_set(key: &str, value: &str) -> std::result::Result<String, String> {
 /// The game's settings that rebuild its shaders in game (lab.rs `PICTURE`), as they stand in its
 /// settings file, for the Graphics tab: rows, values, whether the game runs, the last change.
 fn picture_state(said: Option<std::result::Result<String, String>>) -> String {
-    let running = lock(&RUN).pid != 0;
+    let running = game_runs();
     let (file, values, why) = match game_settings_file() {
         Ok(f) => {
             let text = fs::read_to_string(&f).unwrap_or_default();
@@ -1337,7 +1487,7 @@ fn picture_state(said: Option<std::result::Result<String, String>>) -> String {
 /// Sets one of those in the game's settings file, with the game closed: the F10 menu writes the
 /// same line in game, the last change counts.
 fn picture_set(key: &str, value: &str) -> std::result::Result<String, String> {
-    if lock(&RUN).pid != 0 {
+    if game_runs() {
         return Err("The game is running: change it in the F10 menu, or close the game first.".to_owned());
     }
     if !crate::lab::picture_allowed(key, value) {
@@ -1371,22 +1521,15 @@ fn hello() {
         Some(_) => format!(r#"{{"page":{},"expert":{}}}"#, json_str(&a.page), a.expert),
         None => "null".to_string(),
     };
-    let (running, last) = {
-        let mut run = lock(&RUN);
-        if run.log.is_none() {
-            run.log = newest_log(&p.logs);
-        }
-        (run.pid != 0, run.log.clone())
-    };
-    let last = match &last {
-        // How that game went, read again from its log (not while it runs: it is still writing).
-        Some(log) => {
-            let report = if running { None } else { crate::report::read(log) }
-                .map_or("null".to_owned(), |r| crate::report::json(&r, &crate::report::path_beside(log)));
-            format!(r#"{{"log":{},"tail":{},"report":{report}}}"#, json_path(log), json_lines(&read_tail(log, 10)))
-        }
-        None => "null".to_string(),
-    };
+    let running = started_here();
+    if lock(&RUN).log.is_none() {
+        let last = newest_start();
+        lock(&RUN).log = last;
+    }
+    let last = last_json();
+    if shot == "null" {
+        crate::pc::tidy_all();
+    }
     send(format!(
         r#"{{"kind":"init","settings":{},"settingsPath":{},"repo":{},"logs":{},"view":{},"version":{},"commit":{},"shot":{shot},"running":{running},"last":{last},"shortcut":{},"icon":{},"readyMade":{},"removable":{},"setup":{},"pc":{},"stable":{},"cardMemory":{},{},"changelog":{}}}"#,
         settings.as_deref().map_or("null".to_string(), json_str),
@@ -1449,30 +1592,25 @@ fn changelog_json(text: &str) -> String {
     )
 }
 
+/// The disk (`D:`) of the game the next start takes, else this copy's: what `pc_parts` calls the game's.
+static GAME_DISK_SAID: Mutex<String> = Mutex::new(String::new());
+
+fn game_disk() -> String {
+    let at = crate::pc::game_dir(Duration::ZERO).or_else(|| paths().repo.clone());
+    at.and_then(|p| p.components().next().map(|c| c.as_os_str().to_string_lossy().to_ascii_uppercase())).unwrap_or_default()
+}
+
+/// The page's `pc` again, when the game turned out to be on another disk than the one it was told.
+pub(crate) fn pc_again() {
+    if game_disk() != *lock(&GAME_DISK_SAID) {
+        send(format!(r#"{{"kind":"pc","pc":{}}}"#, pc_values()));
+    }
+}
+
 /// What an Automatic choice comes to on this PC (`sysinfo`): the card's own memory, the HDR screen,
 /// Windows' languages, and what controls.ini says, where the engine looks for it.
 fn pc_values() -> String {
-    let p = paths();
-    let mut controls = Vec::new();
-    if let Ok(v) = std::env::var("HLE_CONTROLS_INI")
-        && !v.trim().is_empty()
-    {
-        controls.push(PathBuf::from(v.trim()));
-    }
-    if let Some(repo) = p.repo.as_deref() {
-        let target = repo.join("target");
-        controls.push(target.join("controls.ini"));
-        controls.push(target.join("data").join("7952987A").join("controls.ini"));
-        for b in ["release", "diag"] {
-            controls.push(target.join(b).join("controls.ini"));
-        }
-    }
-    if let Ok(f) = game_settings_file()
-        && let Some(dir) = f.parent()
-    {
-        controls.push(dir.join("controls.ini"));
-    }
-    let (camera, keys) = crate::sysinfo::controls_values(&controls);
+    let (camera, keys) = crate::sysinfo::controls_values(&controls_files());
     let opt = |v: Option<String>| v.as_deref().map_or("null".to_string(), json_str);
     let (hdr, nits) = crate::sysinfo::hdr_screen().map_or(("null".to_string(), 0), |(h, n)| (h.to_string(), n));
     let (vendor, card_mb) = crate::sysinfo::card();
@@ -1484,20 +1622,46 @@ fn pc_values() -> String {
         json_str(&crate::sysinfo::locale()),
         opt(camera),
         opt(keys),
-        pc_parts(vendor, card_mb, &name, p.repo.as_deref())
+        pc_parts(vendor, card_mb, &name)
     )
+}
+
+/// Where the engine looks for controls.ini, in its order.
+pub(crate) fn controls_files() -> Vec<PathBuf> {
+    let p = paths();
+    let mut controls = Vec::new();
+    if let Ok(v) = std::env::var("HLE_CONTROLS_INI")
+        && !v.trim().is_empty()
+    {
+        controls.push(PathBuf::from(v.trim()));
+    }
+    if let Some(repo) = p.repo.as_deref() {
+        let target = repo.join("target");
+        controls.push(target.join("controls.ini"));
+        controls.push(target.join("data").join(TITLE).join("controls.ini"));
+        for b in ["release", "diag"] {
+            controls.push(target.join(b).join("controls.ini"));
+        }
+    }
+    if let Ok(f) = game_settings_file()
+        && let Some(dir) = f.parent()
+    {
+        controls.push(dir.join("controls.ini"));
+    }
+    controls
 }
 
 /// The rest of what the presets read of this PC (`sysinfo`), as fields of the page's `pc`: the card's
 /// name and family, the processor, the RAM, the main screen, the fixed disks (the one the game is on
 /// first), and where each part falls.
-fn pc_parts(vendor: u32, card_mb: u64, name: &str, repo: Option<&Path>) -> String {
+fn pc_parts(vendor: u32, card_mb: u64, name: &str) -> String {
     let (family, rt) = crate::sysinfo::card_family(vendor, name);
     let cpu = crate::sysinfo::cpu();
     let ram_mb = crate::sysinfo::ram_mb();
     let (w, hgt, hz) = crate::sysinfo::main_display();
     let mut disks = crate::sysinfo::disks();
-    let game_root = repo.and_then(|r| r.components().next()).map(|c| c.as_os_str().to_string_lossy().to_ascii_uppercase()).unwrap_or_default();
+    let game_root = game_disk();
+    lock(&GAME_DISK_SAID).clone_from(&game_root);
     disks.sort_by_key(|d| !d.root.to_ascii_uppercase().starts_with(&game_root) || game_root.is_empty());
     let game_disk = disks.first().filter(|d| !game_root.is_empty() && d.root.to_ascii_uppercase().starts_with(&game_root)).map_or("", |d| d.kind);
     let t = crate::sysinfo::tiers(card_mb, rt, &cpu, ram_mb, hz, game_disk);
@@ -1746,7 +1910,7 @@ pub(crate) fn keep_mark(dir: &Path) -> std::io::Result<()> {
     if ready_made(dir) || installer_mark(dir).is_file() { Ok(()) } else { fs::write(installer_mark(dir), "Downloaded by Install-Citrone.cmd\r\n") }
 }
 
-/// The data folder of the next start, with the saves in it: from the choices, the environment or the settings file.
+/// The data folder of the next start, with the saves in it: from the choices, or the settings file.
 fn data_folder(settings: &str) -> PathBuf {
     let mut more = choice(settings, "More");
     let dir = choice(settings, "DataDir");
@@ -1756,6 +1920,9 @@ fn data_folder(settings: &str) -> PathBuf {
     let (data, _) = crate::saves::data_dir(&more, config_file(&choice(settings, "Config")).as_deref(), &local_dir());
     std::path::absolute(&data).unwrap_or(data)
 }
+
+const GAME_INSIDE: &str = "The game is inside Citrone's folder: move it out first.";
+const SAVES_INSIDE: &str = "Your saves are inside Citrone's folder: move them out first.";
 
 /// What a removal or a move of `dir` would take away with it and is not Citrone's: the game, or the saves, kept inside it.
 pub(crate) fn precious(dir: &Path) -> Option<&'static str> {
@@ -1769,9 +1936,9 @@ pub(crate) fn precious(dir: &Path) -> Option<&'static str> {
     let within = |p: &Path| p.ancestors().any(|a| crate::pc::same_path(a, dir));
     let data = data_folder(&crate::pc::settings());
     if game(dir, 4) || crate::pc::game_dir(Duration::ZERO).is_some_and(|g| within(&g)) {
-        Some("The game is inside Citrone's folder: move it out first.")
+        Some(GAME_INSIDE)
     } else if within(&data) {
-        Some("Your saves are inside Citrone's folder: move them out first.")
+        Some(SAVES_INSIDE)
     } else {
         None
     }
@@ -1850,11 +2017,11 @@ fn dir_bytes(dir: &Path, depth: u32) -> u64 {
         .sum()
 }
 
-/// A Yes/No box; true for Yes (No is the default button).
-fn ask_yes(text: &str) -> bool {
-    let text = HSTRING::from(text);
+/// A Yes/No box, over the window `on` when there is one; true for Yes (No is the default button).
+fn ask_yes(on: Option<HWND>, title: &str, text: &str) -> bool {
+    let (title, text) = (HSTRING::from(title), HSTRING::from(text));
     // SAFETY: a modal box with strings that live through the call.
-    unsafe { MessageBoxW(None, PCWSTR(text.as_ptr()), w!("Uninstall Citrone"), MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) == IDYES }
+    unsafe { MessageBoxW(on, PCWSTR(text.as_ptr()), PCWSTR(title.as_ptr()), MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) == IDYES }
 }
 
 fn uninstall_question(dir: &Path) -> String {
@@ -1883,7 +2050,7 @@ fn uninstall_ask() -> i32 {
         });
         return 1;
     };
-    if another_is_open() {
+    if another_is_open(false) {
         say(if it() {
             "Chiudi prima la finestra del launcher, poi disinstalla di nuovo."
         } else {
@@ -1896,10 +2063,14 @@ fn uninstall_ask() -> i32 {
         return 1;
     }
     if let Some(why) = precious(&dir) {
-        say(why);
+        say(match why {
+            GAME_INSIDE if it() => "Il gioco è dentro la cartella di Citrone: prima spostalo fuori.",
+            SAVES_INSIDE if it() => "I tuoi salvataggi sono dentro la cartella di Citrone: prima spostali fuori.",
+            _ => why,
+        });
         return 1;
     }
-    if !ask_yes(&uninstall_question(&dir)) {
+    if !ask_yes(None, if it() { "Disinstalla Citrone" } else { "Uninstall Citrone" }, &uninstall_question(&dir)) {
         return 0;
     }
     match start_uninstall(&dir) {
@@ -1913,18 +2084,23 @@ fn uninstall_ask() -> i32 {
 
 /// The removal handed to a copy of this exe in the temporary folder, which waits for this one to end.
 fn start_uninstall(dir: &Path) -> std::result::Result<(), String> {
-    let me = std::env::current_exe().map_err(|e| format!("Not uninstalled: {e}"))?;
+    let it = it();
+    let not = if it { "Non disinstallato" } else { "Not uninstalled" };
+    let me = std::env::current_exe().map_err(|e| format!("{not}: {e}"))?;
     let helper = std::env::temp_dir().join(format!("citrone-uninstall-{}.exe", std::process::id()));
-    fs::copy(&me, &helper).map_err(|e| format!("Not uninstalled: the remover could not be put in {} ({e}).", helper.display()))?;
-    Command::new(&helper)
-        .arg("-UninstallNow")
-        .arg(dir)
-        .arg("-After")
-        .arg(std::process::id().to_string())
-        .current_dir(std::env::temp_dir())
-        .spawn()
-        .map(|_| ())
-        .map_err(|e| format!("Not uninstalled: the remover did not start ({e})."))
+    fs::copy(&me, &helper).map_err(|e| {
+        let what = if it { "il programma che toglie i file non si è potuto mettere in" } else { "the remover could not be put in" };
+        format!("{not}: {what} {} ({e}).", helper.display())
+    })?;
+    let mut c = Command::new(&helper);
+    c.arg("-UninstallNow").arg(dir).arg("-After").arg(std::process::id().to_string());
+    if it {
+        c.arg("-Italian");
+    }
+    c.current_dir(std::env::temp_dir()).spawn().map(|_| ()).map_err(|e| {
+        let what = if it { "il programma che toglie i file non è partito" } else { "the remover did not start" };
+        format!("{not}: {what} ({e}).")
+    })
 }
 
 /// A program or a library in `dir` that runs now. Windows lets its folder change name, but not go away.
@@ -1947,8 +2123,9 @@ pub(crate) fn in_use(dir: &Path) -> Option<PathBuf> {
 }
 
 /// `-UninstallNow <folder>`: the removal, once the launcher has closed: the desktop shortcut that
-/// opens this copy, the folder, the installed-apps entry. A folder that is no ready-made copy is left.
-fn uninstall_now(dir: &Path) -> i32 {
+/// opens this copy, the folder, the installed-apps entry. A folder that is no ready-made copy is left. `it`: its
+/// words in Italian (this copy of the exe reads no choices).
+fn uninstall_now(dir: &Path, it: bool) -> i32 {
     // HLE_UNINSTALL_QUIET: no boxes (a test's).
     let quiet = std::env::var_os("HLE_UNINSTALL_QUIET").is_some_and(|v| !v.is_empty());
     let say = |t: &str| {
@@ -1957,18 +2134,25 @@ fn uninstall_now(dir: &Path) -> i32 {
         }
     };
     if !removable(dir) {
-        say(&format!("{} is not the installed copy: nothing was removed.", dir.display()));
+        let what = if it { "non è la copia installata: non è stato tolto niente." } else { "is not the installed copy: nothing was removed." };
+        say(&format!("{} {what}", dir.display()));
         return 1;
     }
     if !quiet && game_runs() {
-        say("The game is open: close it first, then uninstall again. Nothing was removed.");
+        say(if it {
+            "Il gioco è aperto: chiudilo prima, poi disinstalla di nuovo. Non è stato tolto niente."
+        } else {
+            "The game is open: close it first, then uninstall again. Nothing was removed."
+        });
         return 1;
     }
     // Another name first, and only with nothing in use: so nothing is ever half removed.
     let aside = dir.with_file_name(format!("{}-removing-{}", dir.file_name().unwrap_or_default().to_string_lossy(), std::process::id()));
     let set_aside = || match in_use(dir) {
-        Some(p) => Err(format!("{} is running", p.display())),
-        None => fs::rename(dir, &aside).map_err(|e| format!("a program has {} open ({e})", dir.display())),
+        Some(p) => Err(format!("{} {}", p.display(), if it { "è in funzione" } else { "is running" })),
+        None => fs::rename(dir, &aside).map_err(|e| {
+            if it { format!("un programma tiene aperta {} ({e})", dir.display()) } else { format!("a program has {} open ({e})", dir.display()) }
+        }),
     };
     let mut done = set_aside();
     for _ in 0..10 {
@@ -1979,7 +2163,11 @@ fn uninstall_now(dir: &Path) -> i32 {
         done = set_aside();
     }
     if let Err(why) = done {
-        say(&format!("Nothing was removed: {why}. Close the game and the windows on that folder, then uninstall again."));
+        say(&if it {
+            format!("Non è stato tolto niente: {why}. Chiudi il gioco e le finestre su quella cartella, poi disinstalla di nuovo.")
+        } else {
+            format!("Nothing was removed: {why}. Close the game and the windows on that folder, then uninstall again.")
+        });
         return 1;
     }
     // SAFETY: COM for the shortcut's reading, on this thread only.
@@ -2012,20 +2200,27 @@ fn uninstall_now(dir: &Path) -> i32 {
     }
     unregister_installed();
     if let Some(e) = last {
-        say(&format!("Citrone was uninstalled, but some of its files are still in {} ({e}): delete that folder by hand.", aside.display()));
+        say(&if it {
+            format!("Citrone è stato disinstallato, ma alcuni suoi file sono ancora in {} ({e}): cancella a mano quella cartella.", aside.display())
+        } else {
+            format!("Citrone was uninstalled, but some of its files are still in {} ({e}): delete that folder by hand.", aside.display())
+        });
         return 1;
     }
     if quiet {
         return 0;
     }
+    let (text, title) = if it {
+        (
+            w!("Citrone è stato disinstallato.\n\nSalvataggi, impostazioni e backup dei salvataggi restano in %LOCALAPPDATA%\\hle."),
+            w!("Disinstalla Citrone"),
+        )
+    } else {
+        (w!("Citrone was uninstalled.\n\nYour saves, settings and save backups stay in %LOCALAPPDATA%\\hle."), w!("Uninstall Citrone"))
+    };
     // SAFETY: a modal box with fixed strings.
     unsafe {
-        MessageBoxW(
-            None,
-            w!("Citrone was uninstalled.\n\nYour saves, settings and save backups stay in %LOCALAPPDATA%\\hle."),
-            w!("Uninstall Citrone"),
-            MB_OK | MB_ICONINFORMATION,
-        );
+        MessageBoxW(None, text, title, MB_OK | MB_ICONINFORMATION);
     }
     0
 }
@@ -2060,15 +2255,14 @@ pub(crate) fn local_dir() -> PathBuf {
 
 /// The settings file of the next start, as `launcher.ps1` takes it: the one picked, else `HLE_CONFIG`,
 /// else `hle.toml` in the repository folder.
-fn config_file(picked: &str) -> Option<PathBuf> {
-    let picked = picked.trim().trim_matches('"');
-    if !picked.is_empty() {
-        return Some(PathBuf::from(picked));
-    }
-    if let Some(c) = std::env::var_os("HLE_CONFIG").filter(|c| !c.is_empty()) {
-        return Some(PathBuf::from(c));
-    }
-    paths().repo.as_ref().map(|r| r.join("hle.toml")).filter(|f| f.is_file())
+pub(crate) fn config_file(picked: &str) -> Option<PathBuf> {
+    let repo = paths().repo.clone().unwrap_or_default();
+    let named = std::env::var_os("HLE_CONFIG").unwrap_or_default();
+    // (The first of them that is there: choices of another PC's name a file this one has not.)
+    [PathBuf::from(picked.trim().trim_matches('"')), PathBuf::from(named), PathBuf::from("hle.toml")]
+        .into_iter()
+        .map(|c| repo.join(c))
+        .find(|c| c.is_file())
 }
 
 /// The title's folder in a data folder: eight hex digits, with saves in it.
@@ -2133,8 +2327,11 @@ fn auto_backup(settings: &str) -> Option<String> {
     }
     let autos = autos();
     let extra = autos.len().saturating_sub(keep);
-    for n in &autos[..extra] {
-        let _ = fs::remove_dir_all(backups.join(n));
+    for old in autos[..extra].iter().map(|n| backups.join(n)) {
+        // Not the folder the saves are in now (a backup picked as the saves folder).
+        if !data.ancestors().any(|d| crate::pc::same_path(d, &old)) {
+            let _ = fs::remove_dir_all(old);
+        }
     }
     None
 }
@@ -2187,15 +2384,19 @@ pub(crate) fn saves_again(text: &str, level: &'static str) {
 }
 
 /// Back up now, Copy into mine, Restore the last backup, a slot moved or a save put in one, or the
-/// last of those undone: never while a game runs, this window's or another (the game writes its saves).
+/// last of those undone: never while a game runs, this window's or another (the game writes its saves). On a
+/// thread of its own, one at a time ([`SAVING`]).
 fn saves_change(what: &str, rest: &str) {
     let it = it();
-    if lock(&RUN).pid != 0 || (what.starts_with("savesSlot") && hle_private_bytes().is_some()) {
+    if game_runs() {
         return send(error(if it {
             "Non mentre il gioco è aperto: scrive i suoi salvataggi. Chiudilo prima."
         } else {
             "Not while the game runs: it writes its saves. Close it first."
         }));
+    }
+    if lock(&BUSY).updating {
+        return send(error("An update is running: try again when it ends."));
     }
     let parts: Vec<&str> = rest.split('\n').map(str::trim).collect();
     let local = local_dir();
@@ -2217,7 +2418,16 @@ fn saves_change(what: &str, rest: &str) {
         ("savesUndo", [backup, data, title]) => {
             use crate::saves::Restored;
             match crate::saves::restore(Path::new(backup), Path::new(data), title, &backups, &stamp) {
-                Ok(Restored::Done(_)) | Ok(Restored::Same) => {
+                Ok(Restored::Done(Some(d))) => (
+                    if it {
+                        format!("Annullato: gli slot sono tornati com'erano. I salvataggi di un attimo fa sono in {}.", d.display())
+                    } else {
+                        format!("Undone: the slots are as they were. The saves of a moment ago are in {}.", d.display())
+                    },
+                    "ok",
+                    None,
+                ),
+                Ok(Restored::Done(None) | Restored::Same) => {
                     (if it { "Annullato: gli slot sono tornati com'erano.".to_string() } else { "Undone: the slots are as they were.".to_string() }, "ok", None)
                 }
                 Err(e) => (format!("{}: {e}", if it { "Non annullato" } else { "Not undone" }), "bad", None),
@@ -2238,10 +2448,10 @@ fn saves_change(what: &str, rest: &str) {
             use crate::saves::Restored;
             match crate::saves::restore(Path::new(backup), Path::new(data), title, &backups, &stamp) {
                 Ok(Restored::Done(Some(d))) => {
-                    (format!("Your last backup is back in place. The saves that were there are backed up in {}.", d.display()), "ok", None)
+                    (format!("The backup is back in place. The saves that were there are backed up in {}.", d.display()), "ok", None)
                 }
-                Ok(Restored::Done(None)) => ("Your last backup is back in place.".to_string(), "ok", None),
-                Ok(Restored::Same) => ("Your saves are already those of your last backup: nothing changed.".to_string(), "ok", None),
+                Ok(Restored::Done(None)) => ("The backup is back in place.".to_string(), "ok", None),
+                Ok(Restored::Same) => ("Your saves are already those of that backup: nothing changed.".to_string(), "ok", None),
                 Err(e) => (format!("Not put back: {e}"), "bad", None),
             }
         }
@@ -2322,9 +2532,12 @@ fn engine(script: &Path) -> Command {
     // The card's maker as DXGI gives it here, so that the script and this window mean the same card (one
     // stood in by a test stays; play.ps1 clears it before hle.exe).
     if std::env::var_os("HLE_LAUNCHER_VENDOR").is_none() {
-        let (vendor, _) = crate::sysinfo::card();
+        let (vendor, card_mb) = crate::sysinfo::card();
         if vendor != 0 {
             c.env("HLE_LAUNCHER_VENDOR", format!("0x{vendor:x}"));
+            if card_mb > 0 {
+                c.env("HLE_LAUNCHER_CARD_MB", card_mb.to_string());
+            }
             // Whether it is a card NVIDIA's DLSS runs on (an RTX), from DXGI's name of it.
             let rtx = crate::sysinfo::dlss_card(vendor, &crate::sysinfo::card_name());
             c.env("HLE_LAUNCHER_RTX", if rtx { "1" } else { "0" });
@@ -2404,6 +2617,7 @@ fn facts_now() -> String {
     match engine_json("Facts") {
         Ok(j) => {
             crate::pc::facts_came(&j);
+            pc_again();
             format!(r#"{{"kind":"facts","facts":{j}}}"#)
         }
         Err(e) => format!(r#"{{"kind":"factsFailed","text":{}}}"#, json_str(&e)),
@@ -2583,8 +2797,8 @@ fn empty_part(part: &'static str, then: fn(bool, &str)) {
         send(not_emptied(text));
         then(false, text);
     };
-    if lock(&RUN).pid != 0 {
-        return refused("Not emptied: a start is running.");
+    if game_runs() {
+        return refused("Not emptied: the game is open.");
     }
     {
         let mut b = lock(&BUSY);
@@ -2638,7 +2852,7 @@ fn not_emptied(text: &str) -> String {
 /// Get AMD's DLLs (`launcher.ps1 -GetFidelityFX`, after the page asked): each step it says sent to
 /// the page as it comes, then how it ended.
 fn get_ffx() {
-    get_kit("-GetFidelityFX", "ffx", "fidelityfx", |b| &mut b.ffx, "Not while a start runs: hle.exe may hold the DLLs open.");
+    get_kit("-GetFidelityFX", "ffx", "fidelityfx", |b| &mut b.ffx, "Not while the game runs: it may hold the DLLs open.");
 }
 
 /// Get NVIDIA's DLSS (`launcher.ps1 -GetDlss`, after the page asked, on an NVIDIA card): as Get AMD's
@@ -2650,13 +2864,13 @@ fn get_dlss() {
     if !crate::sysinfo::dlss_card(crate::nvheap::NVIDIA, &crate::sysinfo::card_name()) {
         return send(error("NVIDIA's DLSS runs on NVIDIA RTX cards only: this PC's card is not one."));
     }
-    get_kit("-GetDlss", "dlss", "dlss", |b| &mut b.dlss, "Not while a start runs: hle.exe may hold the DLL open.");
+    get_kit("-GetDlss", "dlss", "dlss", |b| &mut b.dlss, "Not while the game runs: it may hold the DLL open.");
 }
 
 /// One of the downloads of `launcher.ps1` (`switch`): run once at a time (`flag` of [`BUSY`]), each
 /// step it says sent to the page as `<kind>Step` as it comes, then `<kind>Done` with how it ended.
 fn get_kit(switch: &str, kind: &'static str, temp: &str, flag: fn(&mut Busy) -> &mut bool, running: &str) {
-    if lock(&RUN).pid != 0 {
+    if game_runs() {
         return send(error(running));
     }
     let p = paths();
@@ -2755,8 +2969,8 @@ fn get_args(what: &str) -> Option<Vec<String>> {
 /// `getDone` with `what`.
 fn get_thing(what: &str) {
     let Some(extra) = get_args(what) else { return };
-    if lock(&RUN).pid != 0 {
-        return send(error("Not while a start runs: hle.exe holds these files open."));
+    if game_runs() {
+        return send(error("Not while the game runs: it holds these files open."));
     }
     let p = paths();
     let Some(script) = p.script() else { return send(no_script()) };
@@ -2791,6 +3005,12 @@ fn get_thing(what: &str) {
 /// The page file is being set.
 pub(crate) fn pagefile_busy() -> bool {
     lock(&BUSY).pagefile
+}
+
+/// Something is being downloaded into this copy's folder.
+pub(crate) fn getting() -> bool {
+    let b = lock(&BUSY);
+    b.ffx || b.dlss || b.getting
 }
 
 /// The caches are being emptied, or an update runs: not the time to move files about.
@@ -2884,11 +3104,14 @@ fn update_check_now() -> String {
 /// only hle.exe built from the files here, and this window stays (a ready-made copy is put back
 /// whole, its launcher too, so it restarts). `back` (`-Rollback`): the version before put back.
 pub(crate) fn update_now(engine_only: bool, back: bool) {
-    if lock(&RUN).pid != 0 {
+    if game_runs() {
         return send(error(if engine_only { "Not while the game runs: close it first." } else { "Not while the game runs: close it first, then Update." }));
     }
     if let Some(why) = crate::pc::holds() {
         return send(error(why));
+    }
+    if SAVING.load(Ordering::Acquire) {
+        return send(error("Your saves are being copied: try again in a moment."));
     }
     let p = paths();
     let Some(script) = p.script() else { return send(no_script()) };
@@ -3063,15 +3286,32 @@ fn output(rest: &str) {
     ));
 }
 
-/// Start (or Preload now: only the caches made ahead): `launcher.ps1 -Run [-WarmOnly] -Settings <file>
-/// -State <file> -Log <file>`, with no console window.
+/// Start (or Preload now: only the caches made ahead), one at a time, on a thread of its own: the backup before it
+/// reads every save, and the window goes on meanwhile.
 fn start(preload: bool) {
     // The driver's cache is read no longer: the game reads the rest.
     crate::drivercache::stop();
+    if STARTING.swap(true, Ordering::AcqRel) {
+        return send(error("A start is running already."));
+    }
+    thread::spawn(move || {
+        // SAFETY: COM for the Recycle Bin, on this thread only.
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        }
+        start_now(preload);
+        STARTING.store(false, Ordering::Release);
+    });
+}
+
+/// `launcher.ps1 -Run [-WarmOnly] -Settings <file> -State <file> -Log <file>`, with no console window.
+fn start_now(preload: bool) {
     let p = paths();
     let Some(script) = p.script() else { return send(no_script()) };
-    if lock(&PLAN).busy {
-        return send(error("What is missing is being counted (it runs hle.exe): Start in a moment, when that ends."));
+    // The count of what is missing reads the caches' files: it ends first (a few seconds).
+    let began = Instant::now();
+    while lock(&PLAN).busy && began.elapsed() < Duration::from_secs(30) {
+        thread::sleep(Duration::from_millis(50));
     }
     {
         let b = lock(&BUSY);
@@ -3088,8 +3328,10 @@ fn start(preload: bool) {
             return send(error("An update is running: Start when it ends."));
         }
     }
-    let mut run = lock(&RUN);
-    if run.pid != 0 {
+    if SAVING.load(Ordering::Acquire) {
+        return send(error("Your saves are being copied: Start in a moment."));
+    }
+    if lock(&RUN).pid != 0 {
         return send(error("A start is running already."));
     }
     if let Some(why) = crate::pc::holds() {
@@ -3098,7 +3340,6 @@ fn start(preload: bool) {
     // A game started by an earlier window (closed while it ran) is refused here, before the backup:
     // a backup now would copy saves the game is writing and push an older backup out.
     if hle_private_bytes().is_some() {
-        drop(run);
         send(r#"{"kind":"gameOpen","open":true}"#.to_string());
         return send(error(if it() {
             "Il gioco è già aperto: un gioco alla volta. Chiudilo, poi Gioca."
@@ -3106,10 +3347,7 @@ fn start(preload: bool) {
             "The game is open already: one at a time. Quit it, then Start."
         }));
     }
-    if let Some(old) = run.temp_log.take() {
-        let _ = fs::remove_file(crate::report::path_beside(&old));
-        let _ = fs::remove_file(old);
-    }
+    remove_old_temp_logs(false);
     // A choices file that cannot be read starts nothing (never the defaults in its place).
     let settings = match crate::read_choices(&p.settings, p.settings_given) {
         Ok(text) => text,
@@ -3134,7 +3372,8 @@ fn start(preload: bool) {
     let state = temp.join(format!("hle-launcher-{me}-{stamp}-state.json"));
     let _ = fs::remove_file(&state);
     let mut c = engine(&script);
-    c.arg("-Run").arg("-Settings").arg(&p.settings).arg("-State").arg(&state).arg("-Log").arg(&log);
+    // (From this window: the page has already taken what the game's own files had, `taken.rs`.)
+    c.arg("-Run").arg("-FromWindow").arg("-Settings").arg(&p.settings).arg("-State").arg(&state).arg("-Log").arg(&log);
     if preload {
         c.arg("-WarmOnly");
     }
@@ -3142,12 +3381,11 @@ fn start(preload: bool) {
         Ok(child) => child,
         Err(e) => return send(error(&format!("powershell.exe did not start: {e}"))),
     };
-    run.pid = child.id();
-    run.log = Some(log.clone());
-    if !log_file_on(&settings) {
-        run.temp_log = Some(log.clone());
+    {
+        let mut run = lock(&RUN);
+        run.pid = child.id();
+        run.log = Some(log.clone());
     }
-    drop(run);
     send(format!(r#"{{"kind":"started","preload":{preload},"log":{}}}"#, json_path(&log)));
     if !preload {
         crate::care::started(&settings);
@@ -3157,7 +3395,7 @@ fn start(preload: bool) {
 
 /// The window's own words (its questions, errors and notifications) in Italian: LauncherLanguage
 /// "it", or "auto" (or none) on a Windows whose display language is Italian.
-fn it() -> bool {
+pub(crate) fn it() -> bool {
     static UI: OnceLock<String> = OnceLock::new();
     let settings = fs::read_to_string(&paths().settings).unwrap_or_default();
     crate::italian(&choice(&settings, "LauncherLanguage"), UI.get_or_init(crate::sysinfo::ui_language))
@@ -3177,27 +3415,9 @@ fn this_window_in_front() -> bool {
 
 /// The game's window is the one in front (its process is an hle.exe).
 fn game_in_front() -> bool {
-    use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
-    // SAFETY: plain queries; the process opened only to read its name, and closed.
-    unsafe {
-        let mut pid = 0u32;
-        GetWindowThreadProcessId(GetForegroundWindow(), Some(&mut pid));
-        if pid == 0 {
-            return false;
-        }
-        let Ok(h) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else { return false };
-        let mut buf = [0u16; 520];
-        let mut len = buf.len() as u32;
-        let ok = windows::Win32::System::Threading::QueryFullProcessImageNameW(
-            h,
-            windows::Win32::System::Threading::PROCESS_NAME_WIN32,
-            PWSTR(buf.as_mut_ptr()),
-            &mut len,
-        )
-        .is_ok();
-        let _ = CloseHandle(h);
-        ok && String::from_utf16_lossy(&buf[..len as usize]).to_ascii_lowercase().ends_with("\\hle.exe")
-    }
+    // SAFETY: a plain query.
+    let front = unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() };
+    program_of(front).and_then(|p| p.file_name().map(|n| n.eq_ignore_ascii_case("hle.exe"))).unwrap_or(false)
 }
 
 /// A Windows notification from this window's icon in the notification area, when Notify is on and
@@ -3245,20 +3465,36 @@ fn notify_gone(hwnd: HWND) {
     let _ = unsafe { Shell_NotifyIconW(NIM_DELETE, &d) };
 }
 
-/// A start's log in the temporary folder (LogFile off) and its report, left by a window that closed
-/// while its game ran: taken away when no game runs.
-fn remove_old_temp_logs() {
+/// The starts' logs in the temporary folder (LogFile off), the newest last.
+fn old_temp_logs() -> Vec<PathBuf> {
+    let ours = |e: &fs::DirEntry| {
+        let name = e.file_name().to_string_lossy().into_owned();
+        name.starts_with("hle-launcher-") && name.ends_with(".log") && e.file_type().is_ok_and(|t| t.is_file())
+    };
+    let mut all: Vec<_> = fs::read_dir(std::env::temp_dir())
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(ours)
+        .filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path())))
+        .collect();
+    all.sort();
+    all.into_iter().map(|(_, p)| p).collect()
+}
+
+/// They and their reports taken away, with no game running. `keep`: the newest stays, for the log pack and Home's
+/// last match (at the opening); at a start none does.
+fn remove_old_temp_logs(keep: bool) {
     if args().shot.is_some() || hle_private_bytes().is_some() {
         return;
     }
-    let temp = std::env::temp_dir();
-    for e in fs::read_dir(&temp).into_iter().flatten().flatten() {
-        let name = e.file_name().to_string_lossy().into_owned();
-        let ours = (name.starts_with("hle-launcher-") && name.ends_with(".log"))
-            || (name.starts_with("report-hle-launcher-") && name.ends_with(".md"));
-        if ours && e.file_type().is_ok_and(|t| t.is_file()) {
-            let _ = fs::remove_file(e.path());
-        }
+    let mut logs = old_temp_logs();
+    if keep {
+        logs.pop();
+    }
+    for log in logs {
+        let _ = fs::remove_file(crate::report::path_beside(&log));
+        let _ = fs::remove_file(log);
     }
 }
 
@@ -3338,7 +3574,7 @@ fn keep_logs_job(n: &str, now: bool) {
         if !now {
             return send(format!(r#"{{"kind":"keepLogsPlan","n":{},"files":{},"bytes":{bytes}}}"#, json_str(&n), files.len()));
         }
-        if lock(&RUN).pid != 0 {
+        if game_runs() {
             return send(error("Not while the game runs: quit it first."));
         }
         let ok = to_recycle_bin(&files);
@@ -3765,11 +4001,17 @@ fn open(what: &str) {
 /// DLLs), opened where the current one is; the path picked, or None.
 fn pick(hwnd: HWND, key: &str, current: &str) -> Option<String> {
     let folder = matches!(key, "FidelityFX" | "Setup");
+    let it = it();
     let (title, filter) = match key {
+        "Exe" if it => (w!("L'eseguibile della tua copia del gioco"), Some((w!("Programmi (*.exe)"), w!("*.exe")))),
         "Exe" => (w!("Your copy's executable"), Some((w!("Programs (*.exe)"), w!("*.exe")))),
+        "Config" if it => (w!("Il file delle impostazioni (hle.toml)"), Some((w!("Impostazioni (*.toml)"), w!("*.toml")))),
         "Config" => (w!("The settings file (hle.toml)"), Some((w!("Settings (*.toml)"), w!("*.toml")))),
+        "Icon" if it => (w!("L'icona del launcher"), Some((w!("Icone (*.ico)"), w!("*.ico")))),
         "Icon" => (w!("The launcher's icon"), Some((w!("Icons (*.ico)"), w!("*.ico")))),
+        "Setup" if it => (w!("Dove installare Citrone (dentro ci va una cartella Citrone)"), None),
         "Setup" => (w!("Where to install Citrone (a folder Citrone is made inside it)"), None),
+        _ if it => (w!("La cartella con le DLL FidelityFX di AMD per PC"), None),
         _ => (w!("The folder with AMD's FidelityFX DLLs for PC"), None),
     };
     let current = Path::new(current.trim().trim_matches('"'));
@@ -3806,8 +4048,10 @@ fn shortcut_there() -> Option<PathBuf> {
 }
 
 /// The shortcut on the desktop, or in the Start menu's programs (`start`), when it is there.
+/// and opens this copy (one that opens another copy, or a program that is gone, is made again).
 fn shortcut_in(start: bool) -> Option<PathBuf> {
-    shortcut_folder(start).map(|d| d.join(SHORTCUT)).filter(|lnk| lnk.is_file())
+    let mine = |lnk: &PathBuf| paths().repo.as_deref().is_none_or(|repo| opens_copy(lnk, repo));
+    shortcut_folder(start).map(|d| d.join(SHORTCUT)).filter(|lnk| lnk.is_file() && mine(lnk))
 }
 
 /// Whether the shortcut `lnk` is there and opens a program of the copy in `dir` (COM on in this thread).

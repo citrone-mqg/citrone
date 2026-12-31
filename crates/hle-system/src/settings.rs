@@ -19,6 +19,7 @@
 //! (`hle_game::settings::When::Reset`).
 
 mod before;
+mod changes;
 mod confirm;
 mod culprit;
 mod extra;
@@ -276,6 +277,15 @@ fn output_size_alias(text: &str) -> &str {
     }
 }
 
+/// The value `text` of option `key` as it is taken now: one no longer among the choices is the one
+/// that did what it did.
+fn renamed<'a>(key: &str, text: &'a str) -> &'a str {
+    match (key, text.trim()) {
+        ("frame_rate", "40") => "60",
+        _ => text,
+    }
+}
+
 /// The choice of `s` whose text is `value` (any case) or whose number it
 /// is; `Some(None)` for `default`, `None` if it is neither.
 fn parse(s: &Setting, value: &str) -> Option<Pick> {
@@ -319,17 +329,60 @@ fn env_start(def: &Setting, e: &(String, f64), locks: bool) -> Option<usize> {
     def.choices.iter().position(|c| (c.value - e.1).abs() < 1e-4)
 }
 
-/// The environment's value for `s`, if a variable fixes it.
-fn env(s: &Setting) -> Option<(String, f64)> {
-    let var = s.env?;
-    let text = if matches!(s.target, Target::OutputSize { .. }) {
-        ["HLE_NATIVE_OUTPUT", "HLE_NATIVE_SIZE", var]
-            .into_iter()
-            .find_map(|name| std::env::var(name).ok())?
-    } else {
-        std::env::var(var).ok()?
-    };
-    let value = match s.target {
+/// The place of the value `v` among the choices of `o`; one that is none of them (typed by hand)
+/// gets its own, in their order, for this run. Only while the run starts: the picks after it move by one.
+fn place(o: &mut Opt, v: f64, text: &str) -> usize {
+    let rising = o.def.choices.windows(2).all(|w| w[0].value < w[1].value);
+    let i = if rising { o.def.choices.iter().position(|c| c.value > v) } else { None }.unwrap_or(o.def.choices.len());
+    place_at(o, i, v, text)
+}
+
+/// [`place`] at any time: after the choices there are, so that no pick of them moves.
+fn place_last(o: &mut Opt, v: f64, text: &str) -> usize {
+    place_at(o, o.def.choices.len(), v, text)
+}
+
+/// What a text the menu kept says of `o`, as [`parse`]. One of its numbers that this run's list has not (the
+/// launcher passed it to an earlier start, not to this one) gets its place in it.
+fn parse_kept(o: &mut Opt, text: &str) -> Option<Pick> {
+    match parse(o.def, text) {
+        Some(pick) => Some(pick),
+        None => number_of(o.def, text).map(|v| Some(place_last(o, v, text))),
+    }
+}
+
+fn place_at(o: &mut Opt, i: usize, v: f64, text: &str) -> usize {
+    if let Some(i) = o.def.choices.iter().position(|c| (c.value - v).abs() < 1e-4) {
+        return i;
+    }
+    let mut choices = o.def.choices.to_vec();
+    choices.insert(i, hle_game::settings::Choice { text: Box::leak(text.trim().to_owned().into_boxed_str()), value: v });
+    let d = o.def;
+    // (Once an option at the start, and once for a new one of an import, or one kept from an earlier start.)
+    o.def = Box::leak(Box::new(Setting {
+        key: d.key,
+        page: d.page,
+        label: d.label,
+        about: d.about,
+        target: d.target,
+        choices: Box::leak(choices.into_boxed_slice()),
+        when: d.when,
+        env: d.env,
+    }));
+    i
+}
+
+/// The pick `pick` made in the list of `SETTINGS` as it is in this run's list of the same option, which
+/// may have one value more ([`place`]).
+fn pick_of(o: &Opt, pick: Pick) -> Pick {
+    let written = SETTINGS.iter().find(|s| s.key == o.def.key)?;
+    let value = written.choices.get(pick?)?.value;
+    o.def.choices.iter().position(|c| (c.value - value).abs() < 1e-4)
+}
+
+/// The number the value `text` of `s` stands for: one of its choices, or another its variable takes.
+fn number_of(s: &Setting, text: &str) -> Option<f64> {
+    match s.target {
         // One of the option's own values, by its text (as `settings.ini`
         // takes it), or a part of the output's size.
         Target::UpscalerScale => {
@@ -392,7 +445,7 @@ fn env(s: &Setting) -> Option<(String, f64)> {
         },
         // One of the title's sizes, by its text (`2560x1440`) or shorthand (`1440p`).
         Target::OutputSize { .. } => {
-            let key = output_size_alias(&text);
+            let key = output_size_alias(text);
             s.choices.iter().find(|c| c.text.eq_ignore_ascii_case(key)).map(|c| c.value)
         }
         // The levels down, 0 to 2 (0 or 1 for a switch), or one of the
@@ -423,8 +476,21 @@ fn env(s: &Setting) -> Option<(String, f64)> {
                     .map(|c| c.value)
             }
         }
+    }
+}
+
+/// The environment's value for `s`, if a variable fixes it.
+fn env(s: &Setting) -> Option<(String, f64)> {
+    let var = s.env?;
+    let text = if matches!(s.target, Target::OutputSize { .. }) {
+        ["HLE_NATIVE_OUTPUT", "HLE_NATIVE_SIZE", var]
+            .into_iter()
+            .find_map(|name| std::env::var(name).ok())?
+    } else {
+        std::env::var(var).ok()?
     };
-    match value {
+    let text = renamed(s.key, &text).to_owned();
+    match number_of(s, &text) {
         Some(v) => Some((text.trim().to_owned(), v)),
         // Blank (cmd keeps the space of `set HLE_UPSCALER= && ...`): unset,
         // as the start options' variables take it (`extra::env_chooses`).
@@ -559,7 +625,19 @@ fn ours_status(target: Target) -> String {
     }
 }
 
+pub use changes::{at_start as changes_at_start, start as changes_started_with};
 pub use extra::{set_by_menu, shader_heap_is};
+
+/// Whether the launcher that started this run takes back what is changed in the game: what it passes
+/// is then the newest there is at the start, over the menu's files too ([`changes`]).
+pub(crate) fn launcher_takes_changes() -> bool {
+    changes::taken()
+}
+
+/// `controls.ini`'s option `key` was changed to `value` while the title runs.
+pub(crate) fn control_changed(key: &str, value: &str) {
+    changes::note(key, value);
+}
 pub(crate) use pointer::heard as pointer_heard;
 
 /// The menu's own file beside the settings file (`menu::menu_file`).
@@ -961,7 +1039,7 @@ pub fn load(path: PathBuf) {
             );
         }
     }
-    let file = file::File::parse(&text);
+    let mut file = file::File::parse(&text);
     let mut opts: Vec<Opt> = SETTINGS
         .iter()
         .map(|def| Opt {
@@ -993,8 +1071,11 @@ pub fn load(path: PathBuf) {
             );
             continue;
         };
-        match parse(o.def, e.value) {
+        let value = renamed(e.key, e.value);
+        match parse(o.def, value) {
             Some(pick) => o.wanted = pick,
+            // One of a launcher's (between two choices, say), chosen again in the menu and written here.
+            None if let Some(v) = number_of(o.def, value) => o.wanted = Some(place(o, v, value)),
             None => tracing::warn!(
                 "settings: {} line {}: `{}` is not a value of {} ({}), ignored",
                 path.display(),
@@ -1007,18 +1088,21 @@ pub fn load(path: PathBuf) {
     }
     // A variable on an option the title takes while it runs gives only its
     // starting value: the F10 menu may change it (and saves that change as
-    // any other). `HLE_ENV_LOCKS=1` keeps every variable fixed, as before.
+    // any other). `HLE_ENV_LOCKS=1` keeps every variable fixed, as before. From a launcher that takes
+    // the changes back every variable is only that: also of an option taken at the start, and also a
+    // value that is none of the choices.
     let locks = env_locks();
     let mut seeded = Vec::new();
     for o in &mut opts {
-        if let Some(e) = &o.env
-            && let Some(i) = env_start(o.def, e, locks)
-        {
-            seeded.push(format!("{}={} ({})", o.def.key, e.0, o.def.env.unwrap_or_default()));
+        let Some((text, v)) = o.env.clone() else { continue };
+        let at = if changes::taken() { Some(place(o, v, &text)) } else { env_start(o.def, &(text.clone(), v), locks) };
+        if let Some(i) = at {
+            seeded.push(format!("{}={text} ({})", o.def.key, o.def.env.unwrap_or_default()));
             o.wanted = Some(i);
             o.env = None;
         }
     }
+    let back = changes::defaults_of(&mut opts, &mut file);
     if !seeded.is_empty() {
         println!(
             "settings       starting values from the environment, the menu can change them: {} (HLE_ENV_LOCKS=1 fixes them)",
@@ -1085,6 +1169,8 @@ pub fn load(path: PathBuf) {
         applied: false,
     });
     if let Some(s) = state().as_mut() {
+        extra::give_passed(s);
+        changes::give_defaults(s, back);
         extra::give_sticks(s);
         look::compact::begun(s);
     }
@@ -1600,6 +1686,13 @@ pub unsafe fn applying(block: *mut u8) {
     s.applied = true;
     let mut ours = Vec::new();
     for o in &mut s.opts {
+        // A change that waits to be handed over is in this block already, where the title takes the
+        // option at any apply.
+        if matches!(o.def.when, When::Now)
+            && let Some(pick) = o.queued.take()
+        {
+            o.running = pick;
+        }
         lod_follow(o);
         // SAFETY: the caller's block.
         let Some(was) = (unsafe { get(block, o.def.target) }) else {
@@ -1729,8 +1822,10 @@ pub unsafe fn asking(manager: usize) {
     if busy {
         #[cfg(feature = "diagnostics")]
         count::held();
+        held_up(s);
         return;
     }
+    HELD.store(0, Ordering::Relaxed);
     // Aligned as the title's own blocks; a copy the title only reads.
     let mut copy = vec![0u128; BLOCK_SIZE.div_ceil(16)];
     let block = copy.as_mut_ptr().cast::<u8>();
@@ -1740,6 +1835,7 @@ pub unsafe fn asking(manager: usize) {
         std::ptr::copy_nonoverlapping((manager + m.current_at) as *const u8, block, BLOCK_SIZE)
     };
     let mut given = Vec::new();
+    let mut cap = None;
     for o in &mut s.opts {
         let Some(pick) = o.queued.take() else {
             continue;
@@ -1753,6 +1849,9 @@ pub unsafe fn asking(manager: usize) {
         {
             // SAFETY: our copy, BLOCK_SIZE bytes.
             unsafe { put(block, o.def.target, v) };
+            if o.def.key == "frame_rate" {
+                cap = Some(v as u32);
+            }
             given.push(format!("{}={}", o.def.key, o.number(v)));
         }
     }
@@ -1770,6 +1869,12 @@ pub unsafe fn asking(manager: usize) {
             std::mem::transmute(*((vtable + m.set_slot) as *const usize));
         set(manager, block as usize)
     };
+    // (No apply follows, and a cap lowered and put back up before the title was asked is still held.)
+    if changed & 1 == 0
+        && let Some(cap) = cap
+    {
+        hle_gpu::frame::setting_rate(cap);
+    }
     #[cfg(feature = "diagnostics")]
     count::given(changed & 1 != 0);
     println!(
@@ -1783,6 +1888,27 @@ pub unsafe fn asking(manager: usize) {
         }
     );
     drop(copy);
+}
+
+/// Since when the title's own change holds ours up, in milliseconds of the system's clock (0: it does
+/// not; 1: said).
+static HELD: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// A change of ours waits while the title has one of its own under way ([`asking`]): the matter of a
+/// few frames. Said once when it is more, as the player sees nothing happen.
+fn held_up(s: &State) {
+    // SAFETY: a plain query.
+    let now = unsafe { windows_sys::Win32::System::SystemInformation::GetTickCount64() }.max(2);
+    match HELD.load(Ordering::Relaxed) {
+        0 => HELD.store(now, Ordering::Relaxed),
+        1 => {}
+        since if now.saturating_sub(since) >= 3000 => {
+            HELD.store(1, Ordering::Relaxed);
+            let waiting: Vec<&str> = s.opts.iter().filter(|o| o.queued.is_some()).map(|o| o.def.key).collect();
+            println!("settings       the title has a change of its own under way for 3 s, so these wait: {}", waiting.join(", "));
+        }
+        _ => {}
+    }
 }
 
 /// Resolves the legacy UI surface size (`+0x63C/+0x640`) for sub-4K outputs.
@@ -1854,14 +1980,57 @@ mod tests {
         let scale = def("upscaler_mode");
         let quality = scale.choices.iter().find(|c| c.text.eq_ignore_ascii_case("quality")).expect("quality");
         assert!(super::env_start(scale, &("quality".to_owned(), quality.value), false).is_some());
-        // Not one of the choices: 144 frames a second, a scale of 0.75.
-        assert_eq!(super::env_start(def("frame_rate"), &("144".to_owned(), 144.0), false), None);
+        // Not one of the choices: 90 frames a second, a scale of 0.75.
+        assert_eq!(super::env_start(def("frame_rate"), &("90".to_owned(), 90.0), false), None);
         assert_eq!(super::env_start(scale, &("0.75".to_owned(), 0.75), false), None);
         // Taken at the start: the output size and the host upload buffers.
         let (_, e) = at("resolution", "3440x1440");
         assert_eq!(super::env_start(def("resolution"), &e, false), None);
         let cvv = def("nvapi_cvv");
         assert_eq!(super::env_start(cvv, &("1".to_owned(), cvv.choices[0].value), false), None);
+    }
+
+    /// From a launcher that takes the changes back no row is locked: a value typed by hand gets its
+    /// own place among the choices, where the row can leave it and come back.
+    #[test]
+    fn a_value_outside_the_choices_gets_its_own_place_in_their_order() {
+        let def = SETTINGS.iter().find(|s| s.key == "frame_rate").expect("frame_rate");
+        let mut o = Opt { def, wanted: None, running: None, queued: None, title: None, env: None };
+        assert_eq!(super::place(&mut o, 120.0, "120"), 2);
+        assert_eq!(super::place(&mut o, 90.0, " 90 "), 2);
+        let texts: Vec<&str> = o.def.choices.iter().map(|c| c.text).collect();
+        assert_eq!(texts, ["30", "60", "90", "120", "144", "240", "unlimited"]);
+        // While the run goes on no pick of another value moves: the new one comes last.
+        assert_eq!(super::place_last(&mut o, 100.0, "100"), 7);
+        assert_eq!(super::place_last(&mut o, 90.0, "90"), 2);
+        // A pick of the list as it is written is found by its value.
+        assert_eq!(def.choices[2].text, "120");
+        assert_eq!(super::pick_of(&o, Some(2)), Some(3));
+        assert_eq!(super::pick_of(&o, None), None);
+    }
+
+    /// What a variable may give an option its file may too: a value of a launcher's that is none of
+    /// the choices, chosen again in the menu, is written there, and a restart leaves the variable out.
+    #[test]
+    fn a_value_only_a_variable_took_is_read_from_the_file_too() {
+        let number = |key: &str, text: &str| super::number_of(SETTINGS.iter().find(|s| s.key == key).expect(key), text);
+        assert_eq!(number("upscaler_sharpening", "0.25"), Some(0.25));
+        assert_eq!(number("upscaler_sharpening", "1.5"), None);
+        assert_eq!(number("frame_rate", "90"), Some(90.0));
+        assert_eq!(number("frame_rate", "0"), None);
+        assert_eq!(number("exposure", "-0.3"), Some(-0.3));
+        assert_eq!(number("exposure", "3"), None);
+        assert_eq!(number("hud_scale", "nonsense"), None);
+    }
+
+    /// 40 was a cap, which the title made 60 of: a file that still has it means that.
+    #[test]
+    fn the_cap_of_forty_is_read_as_sixty() {
+        let def = SETTINGS.iter().find(|s| s.key == "frame_rate").expect("frame_rate");
+        assert_eq!(parse(def, "40"), None);
+        assert_eq!(super::renamed("frame_rate", " 40"), "60");
+        assert_eq!(super::renamed("frame_rate", "144"), "144");
+        assert_eq!(super::renamed("gamma", "40"), "40");
     }
 
     #[test]

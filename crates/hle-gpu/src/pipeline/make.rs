@@ -4264,77 +4264,91 @@ fn publish_phase_flag<Q>(queue: &Mutex<Q>, available: &Condvar, flag: &AtomicBoo
 /// 83,579 listed pipelines anew in 253 s.
 ///
 /// Fewer on a PC with less memory ([`default_workers_for`]), and more
-/// while the title is held at its menu ([`hold_workers_for`]): the second
-/// count, of which those past the first leave when the hold ends.
-/// On AMD the default in play is capped at 8: the driver's compiler (amdxc64)
+/// while the title is held at its menu ([`hold_workers_for`]): those past
+/// the first count leave when the hold ends. There, one a logical processor
+/// (up to 24) in the end: the ones the installed memory alone would not let
+/// take a pipeline only while enough of it is free ([`Share`]), unless
+/// `HLE_HOLD_BY_RAM=0`.
+/// On AMD the count in play is capped at 8: the driver's compiler (amdxc64)
 /// crashes under parallel load (hle #208); the hold is not, unless
 /// `HLE_AMD_HOLD_WIDE=0` ([`amd_default_counts`]). An explicit
 /// `HLE_PRELOAD_THREADS` (or `HLE_PRELOAD_CPU`) value still wins:
-/// `low`, `medium`, `high`, `max` or a number.
+/// `low`, `medium`, `high`, `max` or a number, the same count in both (in
+/// play at most 8 on AMD).
 ///
 /// `max` (`full`): while the title is held at its menu, where it draws
 /// nothing else, as many workers as this PC takes: one a logical processor
-/// (up to 32) as far as the memory free at that moment lets
-/// ([`MAX_WORKER_MIB`] each, [`MAX_RESERVE_MIB`] left free), never fewer
-/// than the default hold; the default count in play, where the title's own
-/// threads need the processors ([`max_counts`]). A number or the other
-/// words are the same count in both.
-fn worker_count() -> (usize, usize) {
+/// (up to 32), as far as the memory free at that moment lets whatever comes
+/// after ([`MAX_WORKER_MIB`] each, [`MAX_RESERVE_MIB`] left free, never fewer
+/// than the default hold), the others while it stays free; the default count
+/// in play, where the title's own threads need the processors ([`max_counts`]).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct Counts {
+    /// In play, until the world is loaded ([`play_workers`] from then on).
+    steady: usize,
+    /// While the title is held at its menu, whatever memory is free then.
+    held: usize,
+    /// The same, with those that take a pipeline only while memory is free ([`Share`]).
+    all: usize,
+}
+
+/// The workers for `word` (`HLE_PRELOAD_THREADS`), on a PC with `logical` processors, `ram_gib` installed and
+/// `free_mib` free. `wide`: `HLE_AMD_HOLD_WIDE`; `by_ram`: `HLE_HOLD_BY_RAM`.
+fn counts_for(word: Option<&str>, logical: usize, ram_gib: Option<u64>, free_mib: Option<u64>, amd: bool, wide: bool, by_ram: bool) -> Counts {
+    let (default, hold) = (default_workers_for(logical, ram_gib), hold_workers_for(logical, ram_gib));
+    let asked = match word {
+        Some("max" | "full") => {
+            let (steady, held) = max_counts(logical, default, hold, free_mib, amd);
+            return Counts { steady, held, all: if by_ram { held.max(logical.clamp(2, 32)) } else { held } };
+        }
+        Some("low") => Some((logical / 4).clamp(1, 32)),
+        Some("medium" | "med") => Some((logical / 2).clamp(2, 32)),
+        Some("high") => Some((logical * 3 / 4).clamp(2, 24)),
+        Some(n) => n.parse::<usize>().ok().map(|v| v.clamp(1, 32)),
+        None => None,
+    };
+    if let Some(n) = asked {
+        return Counts { steady: if amd { n.min(8) } else { n }, held: n, all: n };
+    }
+    let (steady, held) = if amd { amd_default_counts(default, hold, wide) } else { (default, hold) };
+    let more = by_ram && (wide || !amd);
+    Counts { steady, held, all: if more { held.max(logical.clamp(2, AMD_HOLD_MOST)) } else { held } }
+}
+
+/// This PC's ([`counts_for`]), said in the log.
+fn worker_count() -> Counts {
     let logical = std::thread::available_parallelism().map_or(4, |n| n.get());
     let ram_gib = total_ram_gib();
-    let default = default_workers_for(logical, ram_gib);
+    let free_mib = free_memory().map(|(ram, _)| ram);
     let env_val = std::env::var("HLE_PRELOAD_THREADS")
         .or_else(|_| std::env::var("HLE_PRELOAD_CPU"))
         .ok();
     let word = env_val.as_deref().map(|s| s.trim().to_ascii_lowercase());
     let amd = amd_host();
-    if matches!(word.as_deref(), Some("max" | "full")) {
-        let free_mib = free_ram_mib();
-        let hold = hold_workers_for(logical, ram_gib);
-        let (workers, while_held) = max_counts(logical, default, hold, free_mib, amd);
-        tracing::info!(
-            workers,
-            while_held,
-            logical,
-            ram_gib = ?ram_gib,
-            free_mib = ?free_mib,
-            "host pipeline workers: max, sized to this PC while the title is held at its menu (logical processors and free memory), the default in play (HLE_PRELOAD_THREADS=max)"
-        );
-        if past_tested(while_held) {
-            tracing::warn!(
-                while_held,
-                tested = AMD_HOLD_MOST,
-                "host pipeline workers: max goes past the workers tested at once; the driver's compiler may crash \
-                 (the compiler guard catches it; HLE_PRELOAD_THREADS=24 or fewer to stay within what was tested)"
-            );
-        }
-        return (workers, while_held);
-    }
-    let asked = match word.as_deref() {
-        Some("low") => Some((logical / 4).max(1)),
-        Some("medium" | "med") => Some((logical / 2).max(2)),
-        Some("high") => Some((logical * 3 / 4).clamp(2, 24)),
-        Some(n) => n.parse::<usize>().ok().map(|v| v.clamp(1, 32)),
-        None => None,
-    };
-    let (mut workers, mut while_held) = match asked {
-        Some(n) => (n, n),
-        None => (default, hold_workers_for(logical, ram_gib)),
-    };
-    if asked.is_none() && amd {
-        let wide = amd_hold_wide_from(std::env::var("HLE_AMD_HOLD_WIDE").ok().as_deref());
-        (workers, while_held) = amd_default_counts(workers, while_held, wide);
-        tracing::info!(
-            workers,
-            while_held,
-            logical,
-            wide,
-            "host pipeline workers: AMD default capped at 8 in play (amdxc64 compiler crashes, hle #208), the hold sized as on any card up to 24 \
-             (HLE_AMD_HOLD_WIDE=0: 8 there too; HLE_PRELOAD_THREADS wins)"
+    let on = |name: &str| unless_off(std::env::var(name).ok().as_deref());
+    let (wide, by_ram) = (on("HLE_AMD_HOLD_WIDE"), on("HLE_HOLD_BY_RAM"));
+    let counts = counts_for(word.as_deref(), logical, ram_gib, free_mib, amd, wide, by_ram);
+    tracing::info!(
+        workers = counts.steady,
+        while_held = counts.held,
+        while_memory_is_free = counts.all,
+        logical,
+        ram_gib = ?ram_gib,
+        free_mib = ?free_mib,
+        amd,
+        asked = word.as_deref().unwrap_or("nothing"),
+        "host pipeline workers: started; while_held at the menu, up to while_memory_is_free with enough of it free \
+         (HLE_HOLD_BY_RAM=0: never more than while_held; HLE_PRELOAD_THREADS wins; on AMD 8 at most in play, hle #208)"
+    );
+    if past_tested(counts.all) {
+        tracing::warn!(
+            workers = counts.all,
+            tested = AMD_HOLD_MOST,
+            "host pipeline workers: more than were tested at once; the driver's compiler may crash \
+             (the compiler guard catches it; HLE_PRELOAD_THREADS=24 or fewer to stay within what was tested)"
         );
     }
-    tracing::info!(workers, while_held, logical, ram_gib = ?ram_gib, "host pipeline workers: started");
-    (workers, while_held)
+    counts
 }
 
 /// The most workers tested making pipelines at once on an AMD card: the
@@ -4365,12 +4379,13 @@ fn past_tested(while_held: usize) -> bool {
     while_held > AMD_HOLD_MOST
 }
 
-/// `HLE_AMD_HOLD_WIDE`: on unless `0`, `off`, `false` or `no`.
-fn amd_hold_wide_from(value: Option<&str>) -> bool {
+/// A variable that is on (`HLE_AMD_HOLD_WIDE`, `HLE_HOLD_BY_RAM`, `HLE_STILL_WORKERS`) unless `0`, `off`,
+/// `false` or `no`.
+fn unless_off(value: Option<&str>) -> bool {
     value.is_none_or(|v| !matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no"))
 }
 
-/// What one pipeline worker may take while the driver compiles, for `max`:
+/// What one pipeline worker may take while the driver compiles:
 /// measured 2026-12-08 on 24 threads and 32 GiB, a cold cache, the giant
 /// compute set included: 17 workers took the process from 3.5 to 7.1 GB
 /// private, about 210 MB a worker, so 320 MiB leaves a margin (it was 512,
@@ -4380,6 +4395,73 @@ const MAX_WORKER_MIB: u64 = 320;
 /// The memory `max` leaves free: for Windows, other programs and the title,
 /// which grows past its menu while the workers are still at work.
 const MAX_RESERVE_MIB: u64 = 6 * 1024;
+
+/// The RAM ([`free_memory`]) left free by the workers past those the installed memory lets ([`Share`]).
+const SHARE_RAM_MIB: u64 = 3 * 1024;
+
+/// What they leave to be committed (RAM and page file): past it an allocation of the title's would fail.
+const SHARE_COMMIT_MIB: u64 = 4 * 1024;
+
+/// How often one of them looks again: for memory, for a pipeline, for the hold's end.
+const SHARE_LOOK: Duration = Duration::from_millis(200);
+
+/// Whether `free` (RAM, commit) has room for one more of them, with `at_work` making a pipeline already: the
+/// memory those have yet to take is counted whole ([`MAX_WORKER_MIB`]), so as many as look at once never
+/// all go in on the same free memory.
+fn has_room(free: Option<(u64, u64)>, at_work: usize) -> bool {
+    let theirs = MAX_WORKER_MIB * (at_work as u64 + 1);
+    free.is_some_and(|(ram, commit)| ram >= SHARE_RAM_MIB + theirs && commit >= SHARE_COMMIT_MIB + theirs)
+}
+
+/// Those of them with a pipeline in hand.
+static SHARES: AtomicUsize = AtomicUsize::new(0);
+
+/// Those alive, the pipelines they made and their looks that found too little memory free, said when the last leaves.
+static SHARERS: AtomicUsize = AtomicUsize::new(0);
+static SHARED_MADE: AtomicU64 = AtomicU64::new(0);
+static SHARED_SHORT: AtomicU64 = AtomicU64::new(0);
+
+/// Leave to make one pipeline more at once than the installed memory lets ([`memory_cap`]: a guess, made for a PC
+/// with other programs open), given while enough of it is free; given back when that pipeline is made.
+struct Share<'a>(&'a AtomicUsize);
+
+impl<'a> Share<'a> {
+    fn take(at_work: &'a AtomicUsize, free: Option<(u64, u64)>) -> Option<Self> {
+        let others = at_work.fetch_add(1, Ordering::Relaxed);
+        let share = Share(at_work);
+        // (Without room it is dropped here: given back.)
+        has_room(free, others).then_some(share)
+    }
+}
+
+impl Drop for Share<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+/// [`next`] for such a worker. It never waits on [`AVAILABLE`]: a wake there is for a pipeline queued, and this one
+/// may have no memory for it; it looks again by itself.
+fn next_shared(worker: usize, mut retire: impl FnMut() -> bool) -> Option<(Arc<Pending>, Share<'static>)> {
+    loop {
+        let share = Share::take(&SHARES, free_memory());
+        if share.is_none() {
+            SHARED_SHORT.fetch_add(1, Ordering::Relaxed);
+        }
+        {
+            let mut q = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
+            if retire() {
+                return None;
+            }
+            if let Some(share) = share
+                && let Some(p) = q.pop(worker)
+            {
+                return Some((p, share));
+            }
+        }
+        std::thread::sleep(SHARE_LOOK);
+    }
+}
 
 /// `HLE_PRELOAD_THREADS=max`: `(in play, while held)`. While held, one a
 /// logical processor (2 to 32) as far as `free_mib`, the memory free at the
@@ -4394,8 +4476,8 @@ fn max_counts(logical: usize, default: usize, hold: usize, free_mib: Option<u64>
     (in_play.min(while_held), while_held)
 }
 
-/// Physical memory free now in MiB, or `None` if unavailable.
-fn free_ram_mib() -> Option<u64> {
+/// The physical memory free now and what can still be committed, in MiB, or `None` if unavailable.
+fn free_memory() -> Option<(u64, u64)> {
     use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
     let mut mem = MEMORYSTATUSEX {
         dwLength: size_of::<MEMORYSTATUSEX>() as u32,
@@ -4403,7 +4485,7 @@ fn free_ram_mib() -> Option<u64> {
     };
     // SAFETY: `dwLength` is initialized to the struct's exact size.
     if unsafe { GlobalMemoryStatusEx(&mut mem) } != 0 && mem.ullTotalPhys > 0 {
-        Some(mem.ullAvailPhys >> 20)
+        Some((mem.ullAvailPhys >> 20, mem.ullAvailPageFile >> 20))
     } else {
         None
     }
@@ -4437,7 +4519,7 @@ fn default_workers_for(logical: usize, ram_gib: Option<u64>) -> usize {
     cpu_target.min(memory_cap(ram_gib)).max(2)
 }
 
-/// The most workers a PC's memory lets compile at once.
+/// The most workers a PC's memory lets compile at once, whatever is free of it.
 fn memory_cap(ram_gib: Option<u64>) -> usize {
     // (A PC sold with n GiB reports a little under it: 31 for 32.)
     match ram_gib {
@@ -4534,17 +4616,17 @@ fn workers() -> bool {
     *RUNNING.get_or_init(|| {
         let mut running = false;
         guard_start();
-        let (steady, while_held) = worker_count();
-        let _ = ALL_WORKERS.set(while_held);
+        let counts = worker_count();
+        let _ = ALL_WORKERS.set(counts);
+        let Counts { steady, held, all } = counts;
         let in_play = in_play_workers_for(steady, play_workers());
         tracing::info!(
             steady,
-            while_held,
             in_play,
             "host pipeline workers: in play, once the world is loaded (HLE_PLAY_WORKERS; 0 = the steady count)"
         );
-        for i in 0..while_held {
-            running |= spawn_worker_slot(Some((i, steady, in_play)), false);
+        for i in 0..all {
+            running |= spawn_worker_slot(Some((i, steady, in_play)), false, i >= held);
         }
         running
     })
@@ -4577,23 +4659,19 @@ fn raised_now(holding: bool, raise_in_hold: bool) -> bool {
 /// never returns (see [`guard_start`]): `lost` replaces it with one of
 /// these.
 fn spawn_worker() -> bool {
-    spawn_worker_slot(None, false)
+    spawn_worker_slot(None, false, false)
 }
 
-/// The workers of the hold ([`hold_workers_for`]): as many make pipelines while the title stands
+/// The workers of the hold ([`worker_count`]): as many make pipelines while the title stands
 /// still for them in play ([`still_workers`]).
-static ALL_WORKERS: OnceLock<usize> = OnceLock::new();
+static ALL_WORKERS: OnceLock<Counts> = OnceLock::new();
 
 /// Whether every worker makes pipelines while the title stands still for them in play
 /// (`HLE_STILL_WORKERS`, on unless `0`): the title draws nothing then, so the workers past those
 /// of play ([`play_workers`], 2) take nothing from it. They leave once it shows a picture again.
 fn still_workers_on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| still_workers_from(std::env::var("HLE_STILL_WORKERS").ok().as_deref()))
-}
-
-fn still_workers_from(value: Option<&str>) -> bool {
-    value.is_none_or(|v| !matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no"))
+    *ON.get_or_init(|| unless_off(std::env::var("HLE_STILL_WORKERS").ok().as_deref()))
 }
 
 /// How many workers to start for a title standing still: up to `all` alive, none past it.
@@ -4607,9 +4685,11 @@ fn still_workers() {
     if !still_workers_on() || !PHASES_DONE.load(Ordering::Acquire) {
         return;
     }
-    let Some(&all) = ALL_WORKERS.get() else { return };
-    for _ in 0..still_workers_wanted(all, WORKERS.load(Ordering::Relaxed)) {
-        if !spawn_worker_slot(None, true) {
+    let Some(counts) = ALL_WORKERS.get() else { return };
+    let alive = WORKERS.load(Ordering::Relaxed);
+    let first = usize::try_from(alive).unwrap_or(usize::MAX);
+    for i in 0..still_workers_wanted(counts.all, alive) {
+        if !spawn_worker_slot(None, true, first + i >= counts.held) {
             break;
         }
         STILL_STARTED.store(true, Ordering::Relaxed);
@@ -4631,7 +4711,22 @@ fn still_workers_end(now: Instant) {
     }
 }
 
-/// Starts a worker in its own slot ([`NEXT_SLOT`]): the slot names it to
+/// The slots of the workers that left by themselves, for the next ones started ([`take_slot`]).
+static FREE_SLOTS: Mutex<BTreeSet<usize>> = Mutex::new(BTreeSet::new());
+
+fn free_slots() -> std::sync::MutexGuard<'static, BTreeSet<usize>> {
+    FREE_SLOTS.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// The slot of a new worker: the first one given back, else one no worker had. Every stand-still in play starts
+/// workers that leave after it ([`still_workers`]): with a new slot each, those past the guard's ([`MAX_SLOTS`]) came
+/// after a few of them, and a crash of the compiler under one ended the run. The slot of a worker the
+/// compiler crashed under is never given back.
+fn take_slot(free: &mut BTreeSet<usize>, next: &AtomicUsize) -> usize {
+    free.pop_first().unwrap_or_else(|| next.fetch_add(1, Ordering::Relaxed))
+}
+
+/// Starts a worker in its own slot ([`take_slot`]): the slot names it to
 /// the compiler guard ([`WORKER_SLOT`]), to the queue ([`next`], its maker
 /// id in [`Pending::maker`]) and to the waiters that raise it
 /// ([`register_worker`], [`PRIORITY_LOCKS`], [`BOOSTED`]). A replacement
@@ -4642,8 +4737,12 @@ fn still_workers_end(now: Instant) {
 /// for a replacement.
 /// `still`: one started while the title stands still in play ([`still_workers`]), that leaves at
 /// its next look once the title shows a picture again.
-fn spawn_worker_slot(hold_role: Option<(usize, usize, usize)>, still: bool) -> bool {
-    let slot = NEXT_SLOT.fetch_add(1, Ordering::Relaxed);
+/// `shares`: one past those the installed memory lets, at work only while enough of it is free ([`Share`]).
+fn spawn_worker_slot(hold_role: Option<(usize, usize, usize)>, still: bool, shares: bool) -> bool {
+    let slot = take_slot(&mut free_slots(), &NEXT_SLOT);
+    if shares {
+        SHARERS.fetch_add(1, Ordering::Relaxed);
+    }
     let mut builder = std::thread::Builder::new().name(format!("hle-pipelines-{slot}"));
     if let Some(stack) = worker_stack() {
         builder = builder.stack_size(stack);
@@ -4673,7 +4772,13 @@ fn spawn_worker_slot(hold_role: Option<(usize, usize, usize)>, still: bool) -> b
                     leaves_for_phase(i, steady, in_play, holding_input(), PHASES_DONE.load(Ordering::Acquire))
                 })
             };
-            let Some(p) = next(slot, retire) else {
+            let taken = if shares {
+                next_shared(slot, retire).map(|(p, share)| (p, Some(share)))
+            } else {
+                next(slot, retire).map(|p| (p, None))
+            };
+            // (The share is given back at the end of this turn, its pipeline made or put back.)
+            let Some((p, share)) = taken else {
                 // Its first compiles of shaders end with it ([`Queue::done`]).
                 QUEUE.lock().unwrap_or_else(|e| e.into_inner()).done(slot);
                 // One started for a stand-still may leave on a wake meant for a pipeline queued:
@@ -4683,6 +4788,14 @@ fn spawn_worker_slot(hold_role: Option<(usize, usize, usize)>, still: bool) -> b
                     AVAILABLE.notify_one();
                 }
                 let left = WORKERS.fetch_sub(1, Ordering::Relaxed).saturating_sub(1);
+                if shares && SHARERS.fetch_sub(1, Ordering::Relaxed) == 1 {
+                    tracing::info!(
+                        pipelines = SHARED_MADE.load(Ordering::Relaxed),
+                        looks_without_memory = SHARED_SHORT.load(Ordering::Relaxed),
+                        workers_left = left,
+                        "host pipeline workers: those at work while memory is free have left (HLE_HOLD_BY_RAM; totals of the run)"
+                    );
+                }
                 if !still && PHASES_DONE.load(Ordering::Acquire) && !holding_input() {
                     let retired = PLAY_RETIRED.fetch_add(1, Ordering::Relaxed) + 1;
                     tracing::info!(
@@ -4691,6 +4804,8 @@ fn spawn_worker_slot(hold_role: Option<(usize, usize, usize)>, still: bool) -> b
                         "host pipeline workers: one left in play (HLE_PLAY_WORKERS)"
                     );
                 }
+                // (The last thing it does: the next worker started may have it at once.)
+                free_slots().insert(slot);
                 return;
             };
             // A draw asked for it before this worker took it: a
@@ -4742,10 +4857,17 @@ fn spawn_worker_slot(hold_role: Option<(usize, usize, usize)>, still: bool) -> b
             let ns = |d: Duration| u64::try_from(d.as_nanos()).unwrap_or(u64::MAX);
             WORKER_NS[0].fetch_add(ns(began - asked), Ordering::Relaxed);
             WORKER_NS[1].fetch_add(ns(began.elapsed()), Ordering::Relaxed);
+            if share.is_some() {
+                SHARED_MADE.fetch_add(1, Ordering::Relaxed);
+            }
             finished(&p);
         }
     });
     if let Err(e) = spawned {
+        if shares {
+            SHARERS.fetch_sub(1, Ordering::Relaxed);
+        }
+        free_slots().insert(slot);
         tracing::warn!(error = %e, "host pipeline workers: one not started");
         false
     } else {
@@ -4760,9 +4882,10 @@ const BOOSTABLE: usize = 64;
 
 /// Each worker's thread, duplicated with only the rights to set and read
 /// its priority ([`register_worker`]); 0 before it starts or if that
-/// failed. Never closed: a waiter may hold one it just read, and a closed
-/// handle's value can be reused for another object; a thread that left
-/// keeps a valid handle its priority calls fail on.
+/// failed. Read, and closed when the slot's next worker comes, only under
+/// the slot's lock ([`PRIORITY_LOCKS`]): a closed handle's value can be
+/// reused for another object. A thread that left keeps a valid handle its
+/// priority calls fail on.
 static WORKER_HANDLES: [AtomicUsize; BOOSTABLE] = [const { AtomicUsize::new(0) }; BOOSTABLE];
 
 /// Boost state per worker in [`BOOSTED`]: unboosted, provisionally
@@ -4807,11 +4930,11 @@ fn set_own_thread_priority(normal: bool) -> bool {
 
 /// Keeps worker `i`'s thread handle for [`boost_maker`] (on the worker's own thread).
 fn register_worker(i: usize) {
-    use windows_sys::Win32::Foundation::{DuplicateHandle, HANDLE};
+    use windows_sys::Win32::Foundation::{CloseHandle, DuplicateHandle, HANDLE};
     use windows_sys::Win32::System::Threading::{
         GetCurrentProcess, GetCurrentThread, THREAD_QUERY_LIMITED_INFORMATION, THREAD_SET_LIMITED_INFORMATION,
     };
-    let Some(slot) = WORKER_HANDLES.get(i) else { return };
+    let (Some(slot), Some(lock)) = (WORKER_HANDLES.get(i), PRIORITY_LOCKS.get(i)) else { return };
     let mut handle: HANDLE = std::ptr::null_mut();
     // SAFETY: duplicates this thread's pseudo handle into a real one, for
     // this process, with no options.
@@ -4826,9 +4949,13 @@ fn register_worker(i: usize) {
             0,
         )
     } != 0;
-    if duplicated {
-        slot.store(handle as usize, Ordering::Release);
-    } else {
+    let _held = lock.lock().unwrap_or_else(|e| e.into_inner());
+    let before = slot.swap(if duplicated { handle as usize } else { 0 }, Ordering::AcqRel);
+    if before != 0 {
+        // SAFETY: ours, of the slot's worker before this one, and read by a waiter only under the lock held.
+        unsafe { CloseHandle(before as HANDLE) };
+    }
+    if !duplicated {
         tracing::debug!(worker = i, "host pipeline workers: no handle to raise one by, waits on it are not boosted");
     }
 }
@@ -4943,7 +5070,7 @@ fn boost_maker_in(p: &Pending, locks: &[Mutex<()>], marks: &[AtomicU8], raise: i
 fn boost_maker(p: &Pending) {
     let raised = boost_maker_in(p, &PRIORITY_LOCKS, &BOOSTED, |i| {
         let handle = WORKER_HANDLES[i].load(Ordering::Acquire);
-        // SAFETY: a handle of ours with the right to set the priority, never closed.
+        // SAFETY: a handle of ours with the right to set the priority; the lock its slot is under is held here.
         handle != 0
             && unsafe {
                 use windows_sys::Win32::System::Threading::{SetThreadPriority, THREAD_PRIORITY_NORMAL};
@@ -6310,15 +6437,27 @@ mod tests {
 
     #[test]
     fn every_worker_while_the_title_stands_still_for_pipelines() {
-        assert!(still_workers_from(None));
-        assert!(!still_workers_from(Some("0")));
-        assert!(!still_workers_from(Some(" off ")));
-        assert!(still_workers_from(Some("1")));
+        assert!(unless_off(None));
+        assert!(!unless_off(Some("0")));
+        assert!(!unless_off(Some(" off ")));
+        assert!(unless_off(Some("1")));
         // As many as at the hold (24 on this PC), the 2 of play among them; none past it.
         assert_eq!(still_workers_wanted(24, 2), 22);
         assert_eq!(still_workers_wanted(24, 24), 0);
         assert_eq!(still_workers_wanted(24, 30), 0);
         assert_eq!(still_workers_wanted(8, u64::MAX), 0);
+        // Those that leave give their slots to the next ones: however many stand-stills there are, the
+        // guard has a slot for each worker. One the compiler crashed under keeps its own.
+        let (mut free, next) = (BTreeSet::new(), AtomicUsize::new(24));
+        free.extend(2..24);
+        for _ in 0..1000 {
+            let started: Vec<usize> = (0..22).map(|_| take_slot(&mut free, &next)).collect();
+            assert!(started.iter().all(|&s| s < MAX_SLOTS) && free.is_empty());
+            free.extend(started);
+        }
+        assert_eq!(next.load(Ordering::Relaxed), 24);
+        assert_eq!(free.pop_first(), Some(2));
+        assert_eq!((0..22).map(|_| take_slot(&mut free, &next)).max(), Some(24));
     }
 
     #[test]
@@ -6984,11 +7123,69 @@ mod tests {
         assert_eq!(amd_default_counts(3, 4, true), (3, 4));
         assert_eq!(amd_default_counts(3, 4, false), (3, 4));
         assert!(!past_tested(24) && past_tested(25));
-        assert!(amd_hold_wide_from(None));
-        assert!(amd_hold_wide_from(Some("1")));
+        assert!(unless_off(None));
+        assert!(unless_off(Some("1")));
         for off in ["0", " off ", "FALSE", "no"] {
-            assert!(!amd_hold_wide_from(Some(off)), "{off}");
+            assert!(!unless_off(Some(off)), "{off}");
         }
+    }
+
+    #[test]
+    fn the_hold_has_a_worker_for_each_processor_while_memory_is_free() {
+        let counts = |word, logical, ram, amd, wide, by_ram| {
+            let c = counts_for(word, logical, Some(ram), Some(10 * 1024), amd, wide, by_ram);
+            (c.steady, c.held, c.all)
+        };
+        // 12 threads and 16 GB (15 reported): 4 whatever is free, all 12 while memory is.
+        assert_eq!(counts(None, 12, 15, false, true, true), (4, 4, 12));
+        assert_eq!(counts(None, 12, 15, true, true, true), (4, 4, 12));
+        assert_eq!(counts(None, 12, 15, false, true, false), (4, 4, 4));
+        // 24 threads and 32 GB, AMD: 8 in play; as before without the memory's leave, 8 without the wide hold.
+        assert_eq!(counts(None, 24, 31, true, true, true), (8, 12, 24));
+        assert_eq!(counts(None, 24, 31, true, true, false), (8, 12, 12));
+        assert_eq!(counts(None, 24, 31, true, false, true), (8, 8, 8));
+        // Never more than were tested at once by itself; `max` one a processor, up to 32.
+        assert_eq!(counts(None, 64, 255, false, true, true), (24, 24, 24));
+        assert_eq!(counts(Some("max"), 32, 31, true, true, true), (8, 12, 32));
+        assert_eq!(counts(Some("full"), 32, 31, true, true, false), (8, 12, 12));
+        // A count asked for is that count, in play at most 8 on AMD.
+        assert_eq!(counts(Some("16"), 24, 15, false, true, true), (16, 16, 16));
+        assert_eq!(counts(Some("16"), 24, 15, true, true, true), (8, 16, 16));
+        assert_eq!(counts(Some("4"), 24, 63, true, true, true), (4, 4, 4));
+        assert_eq!(counts(Some("low"), 24, 31, true, true, true), (6, 6, 6));
+        // A word of nobody's: as with none.
+        assert_eq!(counts(Some("many"), 24, 31, true, true, true), counts(None, 24, 31, true, true, true));
+        for logical in 1..80 {
+            for ram in [7, 15, 23, 31, 63, 127] {
+                for word in [None, Some("max"), Some("low"), Some("medium"), Some("high"), Some("7")] {
+                    let (steady, held, all) = counts(word, logical, ram, logical % 2 == 0, true, true);
+                    assert!(steady >= 1 && steady <= held && held <= all && all <= 32, "{word:?} {logical} {ram}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_worker_more_goes_in_only_with_memory_for_it_and_for_those_before() {
+        let one = MAX_WORKER_MIB;
+        let free = |ram, commit| Some((SHARE_RAM_MIB + ram, SHARE_COMMIT_MIB + commit));
+        assert!(!has_room(None, 0));
+        assert!(has_room(free(one, one), 0));
+        assert!(!has_room(free(one - 1, 9 * one), 0));
+        assert!(!has_room(free(9 * one, one - 1), 0));
+        // Five looking at once with room for three: three go in, and what they had is given back.
+        let at_work = AtomicUsize::new(0);
+        let look = || Share::take(&at_work, free(3 * one, 3 * one));
+        let mut shares: Vec<_> = (0..5).filter_map(|_| look()).collect();
+        assert_eq!((shares.len(), at_work.load(Ordering::Relaxed)), (3, 3));
+        shares.pop();
+        assert_eq!(at_work.load(Ordering::Relaxed), 2);
+        shares.extend(look());
+        assert_eq!(shares.len(), 3);
+        drop(shares);
+        assert_eq!(at_work.load(Ordering::Relaxed), 0);
+        // This PC says what it has.
+        assert!(free_memory().is_some_and(|(ram, commit)| ram > 0 && commit > 0));
     }
 
     #[test]
