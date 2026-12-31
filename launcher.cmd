@@ -4,7 +4,7 @@ rem  a start, kept for the next time in %LOCALAPPDATA%\hle\launcher.ini, and Sta
 rem  switch of scripts\play.ps1; Start runs it through scripts\launcher.ps1 with no console window
 rem  (the window's Output tab shows what it prints; its Files tab makes a desktop shortcut).
 rem  Not built yet: scripts\launcher.ps1 builds it first, here (cargo build --locked --release in
-rem  launcher\, its own workspace; a minute or two once). hle.exe itself: README.md, "Build".
+rem  launcher\, its own workspace; a minute or two once). What building takes: scripts\tools.ps1.
 rem  Run it from a normal window, not as administrator: the driver keeps its shader cache
 rem  elsewhere for administrators.
 setlocal
@@ -20,6 +20,8 @@ if exist "%~dp0target\release\hle-launcher.exe" (
 )
 rem  PowerShell's Process-scope policy, inherited by what it starts: the scripts run on any PC's default.
 set "PSExecutionPolicyPreference=Bypass"
+rem  (Windows PowerShell finds its own modules again when this file was started from a newer PowerShell.)
+set "PSModulePath="
 powershell -NoProfile -File "%~dp0scripts\launcher.ps1"
 if errorlevel 1 (
   echo.

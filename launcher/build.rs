@@ -19,10 +19,18 @@ fn git(args: &[&str]) -> Option<String> {
     out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim().to_string()).filter(|s| !s.is_empty())
 }
 
-/// The SDK's `rc.exe` for this PC: the highest version in `Windows Kits\10\bin` that has one.
+/// The SDK's `rc.exe` for this PC: in the Windows SDK `WindowsSdkDir` names (the one `scripts\tools.ps1` got, or a
+/// developer prompt's), else in `Windows Kits\10`.
 fn rc_exe() -> Option<PathBuf> {
-    let root = std::env::var_os("ProgramFiles(x86)").map(PathBuf::from)?.join("Windows Kits").join("10").join("bin");
-    let mut found: Vec<(Vec<u32>, PathBuf)> = std::fs::read_dir(&root)
+    println!("cargo:rerun-if-env-changed=WindowsSdkDir");
+    let named = std::env::var_os("WindowsSdkDir").map(PathBuf::from);
+    let usual = std::env::var_os("ProgramFiles(x86)").map(|p| PathBuf::from(p).join("Windows Kits").join("10"));
+    named.into_iter().chain(usual).find_map(|kit| rc_in(&kit.join("bin")))
+}
+
+/// The highest version in an SDK's `bin` that has an `rc.exe`.
+fn rc_in(root: &Path) -> Option<PathBuf> {
+    let mut found: Vec<(Vec<u32>, PathBuf)> = std::fs::read_dir(root)
         .ok()?
         .filter_map(|e| e.ok())
         .filter_map(|e| {

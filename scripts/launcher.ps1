@@ -223,9 +223,9 @@ $translationKeys = @()
 # the title waits there (the panel at the top of the picture counts them); the next starts load them
 # from the cache. One way, kept as the window's one "preset".
 $warmPresets = [ordered]@{
-    menu = @{ Name = 'At the menu'; Minutes = 0; Near = 0; Time = 'about 14 min the first time, then seconds'; Mark = 'recommended'
+    menu = @{ Name = 'At the menu'; Minutes = 0; Near = 0; Time = 'about 24 min the first time, then seconds'; Mark = 'recommended'
         Text = 'The game prepares every shader while it waits at its menu, so nothing stutters in game.'
-        Help = "The first time (and after a new graphics driver) the game waits at its menu until every shader pipeline it asked for is prepared, with a panel at the top of the picture: percentage, done of all, pace and time left. Measured on an RX 7900 XTX with a Ryzen 9 5900X: 60,619 pipelines in about 14 minutes. Later starts load them from the cache in seconds, and nothing is prepared during play."
+        Help = "The first time (and after a new graphics driver) the game waits at its menu until every shader pipeline it asked for is prepared, with a panel at the top of the picture: percentage, done of all, pace and time left. Measured on an RX 7900 XTX with a Ryzen 9 5900X: 100,070 pipelines in about 24 minutes. Later starts load them from the cache in seconds, and nothing is prepared during play."
     }
 }
 # The earlier engine's preload names, read as this one.
@@ -1301,7 +1301,7 @@ function Get-CacheDir($S) {
 }
 
 # What emptying the caches removes, in $Dir: the shaders' translations and the pipeline libraries (made
-# again by the next start, at the title's menu: about 14 minutes here). What the title asked for is kept:
+# again by the next start, at the title's menu: about 24 minutes here). What the title asked for is kept:
 # pipelines\created-*.bin and drawn-pipelines.txt, which the next start goes by. @(@{ Path; What }).
 function Get-CacheParts([string]$Dir) {
     $list = @(@{ Path = (Join-Path $Dir 'shaders'); What = 'translations' })
@@ -1903,8 +1903,8 @@ function Get-Warnings($S) {
     $dir = Join-Path $repo "target\$build"
     if (-not (Test-Path -LiteralPath (Join-Path $dir 'hle.exe'))) {
         $w += $(if (Test-Path -LiteralPath $releaseFile -PathType Leaf) { "Not built: hle.exe is missing from this copy. Repair puts this version back (downloaded and checked)." }
-            elseif ($build -ne 'release') { "Not built: target\$build\hle.exe is missing (the $build build). Build it (README.md, Build), or pick the release build on the System tab." }
-            else { "Not built: target\release\hle.exe is missing. The launcher builds it by itself with Rust (Build now; the tools are in README.md, Build)." })
+            elseif ($build -ne 'release') { "Not built: this copy has no $build build. Pick Release under Engine build, on the Diagnostics page." }
+            else { "Not built: target\release\hle.exe is missing. The launcher builds it by itself (Build now)." })
     }
     elseif (-not (Restore-AgilitySdk $build)) { $w +="Agility SDK: target\$build\D3D12\D3D12Core.dll is missing, so the engine uses Windows' own Direct3D 12. Get it puts it there." }
     if (-not (Test-VcRuntime)) { $w += "Runtime: the Visual C++ runtime (vcruntime140.dll, msvcp140.dll) is not on this PC, and the engine cannot start without it. Get it installs it." }
@@ -1935,7 +1935,7 @@ function Get-Warnings($S) {
     if ($S.EmptyLists -eq 'send') { $w += 'Engine: empty GPU work is sent too, about 6 % slower on average.' }
     $cache = Get-CacheDir $S
     $blobs = @(Get-ChildItem -LiteralPath (Join-Path $cache 'pipelines') -Directory -Filter 'blobs-*' -ErrorAction SilentlyContinue)
-    if (-not $blobs.Count) { $w += "First start: the game prepares its shaders at its menu once, about 14 minutes (RX 7900 XTX, Ryzen 9 5900X); a panel at the top shows how far. Later starts take seconds." }
+    if (-not $blobs.Count) { $w += "First start: the game prepares its shaders at its menu once, about 24 minutes (RX 7900 XTX, Ryzen 9 5900X); a panel at the top shows how far. Later starts take seconds." }
     $w
 }
 
@@ -2050,8 +2050,8 @@ function Get-PipelinePlan($S) {
     $cache = Get-CacheDir $S
     $blobs = @(Get-ChildItem -LiteralPath (Join-Path $cache 'pipelines') -Directory -Filter 'blobs-*' -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending)
     if (-not $blobs.Count) {
-        return @{ Short = 'None yet: the first start prepares them at the menu (about 14 min).'
-            Long = "No pipelines in $cache yet. The first start makes every one the title asks for while it waits at its menu, with a panel at the top of the picture (percentage, made of all, pace, time left): about 14 minutes on an RX 7900 XTX with a Ryzen 9 5900X (60,619 pipelines). The next starts load them."
+        return @{ Short = 'None yet: the first start prepares them at the menu (about 24 min).'
+            Long = "No pipelines in $cache yet. The first start makes every one the title asks for while it waits at its menu, with a panel at the top of the picture (percentage, made of all, pace, time left): about 24 minutes on an RX 7900 XTX with a Ryzen 9 5900X (100,070 pipelines). The next starts load them."
             Level = 'warn'
         }
     }
@@ -2720,19 +2720,9 @@ function Invoke-ReleaseUpdate($Say, $SetState, $Progress, [bool]$Back = $false) 
 # How many crates each build had last time (its progress bar's length).
 $unitsFile = Join-Path $kept 'update-units.ini'
 
-# A program's full path, with cargo's own folder and Git's usual ones looked in too ('' if none).
-function Find-Tool([string]$Name) {
-    $cargoBin = Join-Path $env:USERPROFILE '.cargo\bin'
-    if ((Test-Path -LiteralPath $cargoBin) -and ($env:Path -notlike "*$cargoBin*")) { $env:Path = "$cargoBin;$env:Path" }
-    $c = Get-Command $Name -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
-    if ($c) { return $c.Source }
-    if ($Name -eq 'git') {
-        foreach ($p in @("$env:ProgramFiles\Git\cmd\git.exe", "${env:ProgramFiles(x86)}\Git\cmd\git.exe", "$env:LOCALAPPDATA\Programs\Git\cmd\git.exe")) {
-            if ($p -and (Test-Path -LiteralPath $p -PathType Leaf)) { $env:Path = "$(Split-Path $p -Parent);$env:Path"; return $p }
-        }
-    }
-    ''
-}
+# What building takes (Git, Rust, the C++ tools): this PC's own, or the copies tools.ps1 gets into target\tools.
+$toolsScript = Join-Path $PSScriptRoot 'tools.ps1'
+if (($Update -or $UpdateCheck) -and (Test-Path -LiteralPath $toolsScript -PathType Leaf)) { . $toolsScript }
 
 # A line a tool wrote, as text: Windows PowerShell wraps the lines a tool writes to its error stream, and an
 # empty one reads as the wrapper's type name, which is no line of the tool's.
@@ -2743,9 +2733,10 @@ function ConvertTo-ToolLine($Item) {
 }
 
 # What every git call here starts with: the repository folder, trusted as this copy's own whoever Windows
-# says it belongs to (a disk kept through a new Windows, one that keeps no owners), and a download that
-# stands still for a minute given up (git by itself waits for ever).
-$gitFirst = @('-C', $repo, '-c', "safe.directory=$($repo.Replace('\', '/'))", '-c', 'http.lowSpeedLimit=1000', '-c', 'http.lowSpeedTime=60')
+# says it belongs to (a disk kept through a new Windows, one that keeps no owners), a download that
+# stands still for a minute given up (git by itself waits for ever), and the line endings Git for Windows
+# sets by itself, so that the files read the same to this PC's Git and to the copy in target\tools.
+$gitFirst = @('-C', $repo, '-c', "safe.directory=$($repo.Replace('\', '/'))", '-c', 'http.lowSpeedLimit=1000', '-c', 'http.lowSpeedTime=60', '-c', 'core.autocrlf=true')
 
 # git in the repository folder: its output lines, and $LASTEXITCODE as git left it.
 function Invoke-Git {
@@ -2754,53 +2745,31 @@ function Invoke-Git {
     $out
 }
 
-# The Rust toolchain rust-toolchain.toml asks for ('' if none).
-function Get-PinnedToolchain {
-    $f = Join-Path $repo 'rust-toolchain.toml'
-    if (-not (Test-Path -LiteralPath $f -PathType Leaf)) { return '' }
-    $m = [regex]::Match([IO.File]::ReadAllText($f), '(?m)^\s*channel\s*=\s*"([^"]+)"')
-    if ($m.Success) { $m.Groups[1].Value } else { '' }
+# What an update needs on this PC: @(@{ name; ok; text; fix; get }). What building takes and is not here holds
+# nothing back: the update gets it (get: its MB).
+function Get-UpdateNeeds($Here = (Get-ToolsHere)) {
+    $needs = @()
+    foreach ($x in $Here.Values) {
+        $needs += [ordered]@{ name = $x.name; ok = $true; get = $(if ($x.from) { 0 } else { $x.mb })
+            text = $(if ($x.from) { $x.at } else { "Not on this PC: the update gets it, $($x.mb) MB from $($x.whose), into Citrone's own folder." }); fix = '' }
+    }
+    $isRepo = Test-Path -LiteralPath (Join-Path $repo '.git')
+    if ($isRepo -and (Get-Command git -ErrorAction SilentlyContinue)) { $isRepo = (@(Invoke-Git rev-parse --is-inside-work-tree) -join '') -eq 'true' }
+    $needs += [ordered]@{ name = 'This folder is a Git copy'; ok = $isRepo; get = 0; text = $(if ($isRepo) { $repo } else { "$repo has no Git history (downloaded as a zip?)" })
+        fix = 'Open Install-Citrone.cmd: it installs a copy that updates itself. Your saves are kept apart from it.' }
+    $needs
 }
 
-# What an update needs on this PC: @(@{ name; ok; text; fix }).
-function Get-UpdateNeeds {
-    $needs = @()
-    $git = Find-Tool 'git'
-    $needs += [ordered]@{ name = 'Git'; ok = [bool]$git; text = $(if ($git) { $git } else { 'not found' }); fix = 'Install Git for Windows: https://git-scm.com/download/win' }
-    $isRepo = $false
-    if ($git) { $isRepo = (@(Invoke-Git rev-parse --is-inside-work-tree) -join '') -eq 'true' }
-    $needs += [ordered]@{ name = 'This folder is a Git copy'; ok = $isRepo; text = $(if ($isRepo) { $repo } else { "$repo has no Git history (downloaded as a zip?)" })
-        fix = 'Get the launcher with git clone https://github.com/citrone-mqg/citrone, then build it once.' }
-    $rustup = Find-Tool 'rustup'
-    $cargo = Find-Tool 'cargo'
-    $pin = Get-PinnedToolchain
-    $haveRust = [bool]($rustup -and $cargo)
-    $pinText = ''
-    if ($haveRust -and $pin) {
-        $list = @(& $rustup toolchain list 2>$null | ForEach-Object { "$_" })
-        $pinText = $(if (@($list | Where-Object { $_ -like "$pin*" }).Count) { ", Rust $pin installed" } else { ", Rust $pin will be installed by the update" })
-    }
-    $needs += [ordered]@{ name = 'Rust (rustup and cargo)'; ok = $haveRust; text = $(if ($haveRust) { "$cargo$pinText" } else { 'not found' })
-        fix = 'Install Rust with rustup: https://rustup.rs (it reads the version from rust-toolchain.toml).' }
-    # The C++ build tools: an installation vswhere (the Visual Studio Installer's own tool) lists, with the
-    # 64-bit linker in it.
-    $vc = ''
-    $vswhere = @(Resolve-Path -Path (Join-Path ${env:ProgramFiles(x86)} '* Visual Studio\Installer\vswhere.exe') -ErrorAction SilentlyContinue | Select-Object -First 1)
-    if ($vswhere.Count) {
-        foreach ($i in @(& $vswhere[0].Path -products * -property installationPath 2>$null)) {
-            if (@(Resolve-Path -Path (Join-Path $i 'VC\Tools\MSVC\*\bin\Hostx64\x64\link.exe') -ErrorAction SilentlyContinue).Count) { $vc = $i; break }
-        }
-    }
-    $needs += [ordered]@{ name = 'Visual Studio Build Tools (C++)'; ok = [bool]$vc; text = $(if ($vc) { $vc } else { 'not found' })
-        fix = 'Install the Build Tools for Visual Studio with "Desktop development with C++": https://aka.ms/vs/17/release/vs_BuildTools.exe' }
-    $sdk = ''
-    $kits = Join-Path ${env:ProgramFiles(x86)} 'Windows Kits\10'
-    $lib = @(Get-ChildItem -LiteralPath (Join-Path $kits 'Lib') -Directory -ErrorAction SilentlyContinue |
-            Where-Object { Test-Path -LiteralPath (Join-Path $_.FullName 'um\x64\kernel32.lib') } | Sort-Object Name -Descending | Select-Object -First 1)
-    if ($lib) { $sdk = "$kits ($($lib[0].Name))" }
-    $needs += [ordered]@{ name = 'Windows SDK'; ok = [bool]$sdk; text = $(if ($sdk) { $sdk } else { 'not found' })
-        fix = 'It comes with the Build Tools ("Desktop development with C++" includes a Windows SDK).' }
-    $needs
+# What building the engine has to get first, for the question before it (nothing online is asked): $null when
+# the engine or all it takes is here, and in a ready-made copy, whose engine comes from the release.
+function Get-EngineGets([bool]$Built) {
+    if ($Built -or (Test-Path -LiteralPath $releaseFile -PathType Leaf) -or -not (Test-Path -LiteralPath $toolsScript -PathType Leaf)) { return $null }
+    . $toolsScript
+    $lacking = @(Get-ToolsLacking | Where-Object { $_.piece -ne 'git' })
+    if (-not $lacking.Count) { return $null }
+    $g = [ordered]@{ getsMB = [int]($lacking | ForEach-Object { $_.mb } | Measure-Object -Sum).Sum; needs = @($lacking | ForEach-Object { [ordered]@{ name = $_.name; get = $_.mb } }) }
+    if (@($lacking | Where-Object { $_.piece -eq 'cpp' }).Count) { $g.terms = $toolsTerms }
+    $g
 }
 
 # CHANGELOG.md of a commit, as its versions: each '## ' heading (the version: date and name) with the
@@ -2828,14 +2797,22 @@ function Get-ShortSha([string]$Sha) { if ($Sha.Length -ge 8) { $Sha.Substring(0,
 # -UpdateCheck: what the Updates tab and Home say, as JSON.
 function Get-UpdateFacts([string]$Built) {
     if (Test-Path -LiteralPath $releaseFile -PathType Leaf) { return Get-ReleaseFacts }
+    $here = Get-ToolsHere
+    Use-BuildTools $here
     $f = [ordered]@{ source = $updateSource; branch = $updateBranch; built = $Built; builtShort = (Get-ShortSha $Built); head = ''; latest = ''; latestShort = ''
-        state = 'unknown'; text = ''; count = 0; commits = @(); changes = @(); dirty = $false; needs = @(Get-UpdateNeeds); canUpdate = $false; running = $false
+        state = 'unknown'; text = ''; count = 0; commits = @(); changes = @(); dirty = $false; needs = @(Get-UpdateNeeds $here); canUpdate = $false; running = $false
     }
     $f.running = Test-OwnEngineRuns
-    $git = Find-Tool 'git'
-    if (-not $git) { $f.state = 'nogit'; $f.text = 'Updates need Git for Windows (see below).'; return $f }
+    $f.getsMB = [int](@($f.needs | ForEach-Object { $_.get }) | Measure-Object -Sum).Sum
+    if (-not $here.cpp.from) { $f.terms = $toolsTerms }
     if (-not ($f.needs | Where-Object { $_.name -eq 'This folder is a Git copy' -and $_.ok })) {
         $f.state = 'norepo'; $f.text = 'This folder has no Git history, so it cannot be updated in place (see below).'; return $f
+    }
+    if (-not (Get-Command git -ErrorAction SilentlyContinue)) {
+        # Without Git nothing can be asked: the update gets it first, then looks.
+        $f.state = 'nogit'; $f.text = 'Git is not here, so new versions cannot be looked for. Update gets a copy of it into this folder, then the newest version.'
+        $f.canUpdate = -not $f.running
+        return $f
     }
     $f.head = (@(Invoke-Git rev-parse HEAD) -join '').Trim()
     if (-not $Built -or $Built -eq 'unknown') { $Built = $f.head; $f.built = $Built; $f.builtShort = Get-ShortSha $Built }
@@ -2980,6 +2957,29 @@ function Invoke-Update {
         1
     }
 
+    # What building takes and is not here, got into target\tools with its progress; then this process set to use
+    # it. Gives back what stopped it, or nothing.
+    $getTools = {
+        param([string[]]$Only)
+        $lacking = @(Get-ToolsLacking | Where-Object { -not $Only -or $Only -contains $_.piece })
+        if ($lacking.Count) {
+            foreach ($x in $lacking) { & $say "Getting $($x.name): $($x.mb) MB from $($x.whose), into target\tools." }
+            if (@($lacking | Where-Object { $_.piece -eq 'cpp' }).Count) { & $say "Microsoft's terms: $($toolsTerms -join ' and ')" }
+            $progress.title = 'Getting the build tools'
+            $progress.unit = 'MB'
+            $far = {
+                param([int]$Done, [int]$All)
+                if ($Done -eq $progress.done -and $All -eq $progress.total) { return }
+                $progress.done = $Done; $progress.total = $All; $progress.line = "Downloaded $Done of $All MB"
+                & $setState 0 ''
+            }
+            $end = @(Get-BuildTools @($lacking | ForEach-Object { $_.piece }) $say $far)[-1]
+            $progress.unit = ''; $progress.done = 0; $progress.total = 0; $progress.line = ''
+            if ($end.why) { return $end }
+        }
+        Use-BuildTools
+    }
+
     & $setState 1 'Checking what is needed'
     & $say $(if ($Rollback) { "Back to the version before, in $repo" } elseif ($EngineOnly) { "Building the engine (hle.exe) from the files in $repo" } else { "Update from $updateSource ($updateBranch) into $repo" })
     if (Test-OwnEngineRuns) { return (& $fail 'the game (hle.exe) is running. Close it first.' 'game') }
@@ -3016,7 +3016,7 @@ function Invoke-Update {
         $dir = Join-Path $repo 'target\previous'
         $before = Read-Previous $dir
         if (-not $before -or [string]$before.head -notmatch '^[0-9a-f]{40}$') { return (& $fail 'the version before is not here whole any more.' 'gone') }
-        if (-not (Find-Tool 'git')) { return (& $fail 'Git for Windows is not found.' 'needs') }
+        if ($stop = & $getTools @('git')) { return (& $fail $stop.why $stop.kind) }
         $at = (@(Invoke-Git rev-parse HEAD) -join '').Trim()
         if ($at -ne [string]$before.to) { return (& $fail "the files are at $(Get-ShortSha $at), not at the version that update left." 'moved') }
         if (@(Invoke-Git status --porcelain --untracked-files=no | Where-Object { $_ }).Count) {
@@ -3036,6 +3036,8 @@ function Invoke-Update {
             }
             Copy-WholeFolder $shaders "$shaders.bak"
             $savedShaders = Test-Path -LiteralPath "$shaders.bak"
+            # (Kept in this copy too: 1.0.2's own script does not say it, and would take the files put back for changed ones.)
+            $null = Invoke-Git config core.autocrlf true
             foreach ($l in @(Invoke-Git reset --keep ([string]$before.head))) { & $say "  $l" }
             if ($LASTEXITCODE -ne 0) { return (& $fail 'Git could not put the files back.' '') }
             $oldHead = $at
@@ -3053,20 +3055,14 @@ function Invoke-Update {
         if ($writer) { $writer.Close() }
         return 0
     }
-    $missing = @(Get-UpdateNeeds | Where-Object { -not $_.ok -and (-not $EngineOnly -or $_.name -notmatch '^(Git|This folder is a Git copy)') })
-    foreach ($m in $missing) { & $say "Missing: $($m.name). $($m.fix)" }
-    if ($missing.Count) { return (& $fail 'something this PC needs to build is missing (above).' 'needs') }
-    if (-not $EngineOnly -and @(Invoke-Git status --porcelain --untracked-files=no | Where-Object { $_ }).Count) {
-        foreach ($l in @(Invoke-Git status --short --untracked-files=no)) { & $say "  $l" }
-        return (& $fail 'files in this folder were changed by hand (above): put them back or commit them, then try again.' 'changed')
-    }
-    $pin = Get-PinnedToolchain
-    if ($pin) {
-        $list = @(& rustup toolchain list 2>$null | ForEach-Object { "$_" })
-        if (-not @($list | Where-Object { $_ -like "$pin*" }).Count) {
-            & $say "Installing Rust $pin (rust-toolchain.toml)..."
-            & rustup toolchain install $pin --profile minimal 2>&1 | ForEach-Object { & $say "  $(ConvertTo-ToolLine $_)" }
-            if ($LASTEXITCODE -ne 0) { return (& $fail "Rust $pin could not be installed." 'network') }
+    if (-not $EngineOnly) {
+        if ($stop = & $getTools @('git')) { return (& $fail $stop.why $stop.kind) }
+        $missing = @(Get-UpdateNeeds | Where-Object { -not $_.ok })
+        foreach ($m in $missing) { & $say "Missing: $($m.name). $($m.fix)" }
+        if ($missing.Count) { return (& $fail 'this folder cannot be updated in place (above).' 'needs') }
+        if (@(Invoke-Git status --porcelain --untracked-files=no | Where-Object { $_ }).Count) {
+            foreach ($l in @(Invoke-Git status --short --untracked-files=no)) { & $say "  $l" }
+            return (& $fail 'files in this folder were changed by hand (above): put them back or commit them, then try again.' 'changed')
         }
     }
 
@@ -3094,7 +3090,10 @@ function Invoke-Update {
         $moved = $true
         & $say "Files moved to $(Get-ShortSha $newHead)."
     } else { & $say 'The files are already the newest; building them.' }
+    # The tools the new version asks for, by its own list.
+    if (Test-Path -LiteralPath $toolsScript -PathType Leaf) { . $toolsScript }
     }
+    if ($stop = & $getTools $(if ($EngineOnly) { 'rust', 'cpp' })) { return (& $fail $stop.why $stop.kind) }
 
     # The exes as they are, to put back on a failure; the running window's exe is renamed (Windows lets a
     # running program be renamed, not overwritten), and the window removes the .old at its next start.
@@ -3157,6 +3156,7 @@ function Invoke-Update {
     } catch { }
     # The version replaced, kept for the way back (a build of the same files leaves what is kept as it is).
     if ($moved -and $savedHle -and $savedWin) { Save-PreviousExes $say "$hleExe.bak" "$winExe.old" "$shaders.bak" $oldHead $newHead }
+    Clear-OldTools
     & $setState $progress.steps 'Done'
     if ($lockTaken) { Remove-Item -LiteralPath $shared -Recurse -Force -ErrorAction SilentlyContinue }
     if ($savedHle) { Remove-Item -LiteralPath "$hleExe.bak" -Force -ErrorAction SilentlyContinue }
@@ -3230,9 +3230,10 @@ if ($Facts) {
     $build = Resolve-Build $s
     $preset = Resolve-Preset $s
     $built = Join-Path $repo "target\$build\hle.exe"
+    $isBuilt = Test-Path -LiteralPath $built
     $stop = Get-SmallerStop $s
     $blocked = $(if ($exeCheck.Level -eq 'bad') { "the game (not found yet: Browse on Home)" }
-        elseif (-not (Test-Path -LiteralPath $built)) { "the engine to be built (target\$build\hle.exe)" }
+        elseif (-not $isBuilt) { "the engine to be built (target\$build\hle.exe)" }
         elseif ($configCheck.Level -eq 'bad') { "the settings file hle.toml ($($configCheck.Text))" }
         elseif ($stop) { $stop.Wait }
         elseif ($disk = Get-MissingSavesDisk $s) { "the disk with your saves ($disk is not connected: plug it in, or pick another folder on the Saves tab)" }
@@ -3246,7 +3247,7 @@ if ($Facts) {
         exe = [ordered]@{ path = $exe.Path; from = $exe.From; level = $exeCheck.Level; text = $exeCheck.Text }
         config = [ordered]@{ path = $configPath; level = $configCheck.Level; text = $configCheck.Text }
         ffx = [ordered]@{ path = $ffx.Path; from = $ffx.From; level = $ffxCheck.Level; text = $ffxCheck.Text }
-        build = $build; built = [bool](Test-Path -LiteralPath $built); preset = $preset; blocked = $blocked
+        build = $build; built = $isBuilt; engineGets = (Get-EngineGets $isBuilt); preset = $preset; blocked = $blocked
         # What Automatic comes to on this PC, for the window's words: the display mode and the engine's copy.
         autoWindow = (Get-AutoWindow)
         autoBuild = (Resolve-Build @{ Build = 'auto' })
@@ -3358,18 +3359,20 @@ $window = @('release', 'diag', 'debug' | ForEach-Object { Join-Path $repo "targe
 if (-not $window) {
     Write-Host 'The start window, target\release\hle-launcher.exe, is not built yet: building it now, once'
     Write-Host '(cargo build --locked --release in launcher\; a minute or two the first time).'
-    $cargoBin = Join-Path $env:USERPROFILE '.cargo\bin'
-    if ((Test-Path -LiteralPath $cargoBin) -and ($env:Path -notlike "*$cargoBin*")) { $env:Path = "$cargoBin;$env:Path" }
-    if (-not (Get-Command cargo -ErrorAction SilentlyContinue)) {
-        Write-Host 'cargo is not on this PC: README.md, Build, says what it needs.' -ForegroundColor Yellow
+    . $toolsScript
+    $lacking = @(Get-ToolsLacking | Where-Object { $_.piece -ne 'git' })
+    if ($lacking.Count) {
+        Write-Host "What building takes is not all on this PC: $(@($lacking | ForEach-Object { $_.name }) -join ', ')." -ForegroundColor Yellow
+        Write-Host 'Install-Citrone.cmd gets it and installs Citrone; scripts\tools.ps1 -Fetch gets it into this folder.' -ForegroundColor Yellow
         exit 1
     }
+    Use-BuildTools
     # Its own workspace, its target folder the repository's (launcher\.cargo\config.toml).
     Push-Location -LiteralPath (Join-Path $repo 'launcher')
     try { & cargo build --locked --release } finally { Pop-Location }
     $window = Join-Path $repo 'target\release\hle-launcher.exe'
     if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $window -PathType Leaf)) {
-        Write-Host 'Not built: its output is above (README.md, Build).' -ForegroundColor Yellow
+        Write-Host 'Not built: the reason is above.' -ForegroundColor Yellow
         exit 1
     }
 }

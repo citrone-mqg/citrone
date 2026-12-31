@@ -453,11 +453,28 @@ function careKeeps(u, long) {
     line(true, 'If a step fails, the version you have stays.'),
     long ? h('div', { class: 'note' }, 'It takes a few minutes. You cannot play meanwhile, and the launcher opens again by itself.') : null);
 }
+// What building takes and this PC has not (launcher.ps1's getsMB, needs[].get; terms: some of it has its maker's terms):
+// the update gets it first, into the copy's own folder.
+function careGets(u) {
+  if (!u || !(u.getsMB > 0)) return null;
+  const names = (u.needs || []).filter(n => n.get > 0).map(n => tr(n.name)).join(', ');
+  const link = (what, name) => h('button', { class: 'linkish', id: 'care-' + what, style: 'color:var(--accent);text-decoration:underline', onclick: () => post('open\n' + what) }, name);
+  return h('div', { class: 'note', id: 'care-gets' }, h('div', null, L(`Some of the tools for building are not on this PC. They are downloaded first, into Citrone's own folder; nothing is installed in Windows: ${names}, ${u.getsMB} MB.`,
+    `Su questo PC manca qualche strumento per compilare. Si scarica per primo, nella cartella di Citrone, senza installare niente in Windows: ${names}, ${u.getsMB} MB.`)),
+    u.terms ? h('div', { style: 'margin-top:6px' }, "These two come under their maker's terms. Going on means that you accept them:", ' ', link('toolsTerms', 'C++ compiler'), ' · ', link('sdkTerms', 'Windows SDK')) : null);
+}
+// The question before a build that has to get some of it first. False: nothing to get, so nothing asked here.
+function careAskTools(u, title, yes, go) {
+  if (!u || !(u.getsMB > 0)) return false;
+  dialog({ title, body: () => [careGets(u), h('p', { class: 'lead' }, 'It takes a few minutes, and you cannot play meanwhile. If a step fails, what you have stays.')],
+    foot: () => [h('button', { class: 'ghost', onclick: () => dialog(null) }, 'Not now'), h('button', { class: 'primary', id: 'care-tools-yes', disabled: !!run || !!updRun, onclick: () => { dialog(null); go(); } }, yes)] });
+  return true;
+}
 function careUpdateGo() { careGoing = 'update'; updDone = null; careWhy = null; updRun = { state: null, lines: [] }; render(); post('updateNow'); }
 // From askUpdate(), for a new version (a rebuild keeps the page's own question).
 function careAskUpdate(u) {
   if (u.state !== 'available') return false;
-  dialog({ title: L(`Update to ${careVersion(u)}?`, `Aggiornare a ${careVersion(u)}?`), body: () => [careKeeps(u), h('p', { class: 'lead' }, 'It takes a few minutes. You cannot play meanwhile, and the launcher opens again by itself.')],
+  dialog({ title: L(`Update to ${careVersion(u)}?`, `Aggiornare a ${careVersion(u)}?`), body: () => [careKeeps(u), careGets(u), h('p', { class: 'lead' }, 'It takes a few minutes. You cannot play meanwhile, and the launcher opens again by itself.')],
     foot: () => [h('button', { class: 'ghost', onclick: () => dialog(null) }, 'Not now'), h('button', { class: 'primary', id: 'care-update-yes', disabled: !!run || !!updRun, onclick: () => { dialog(null); careUpdateGo(); } }, 'Update now')] });
   return true;
 }

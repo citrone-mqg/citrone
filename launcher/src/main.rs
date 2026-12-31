@@ -111,6 +111,8 @@ struct Args {
     uninstall: bool,
     /// `-UninstallNow <folder>`: the removal itself, by a copy of this exe outside the folder.
     uninstall_now: Option<PathBuf>,
+    /// `-Shortcut desktop` (or a folder): the shortcut that opens this copy, made there, and nothing else: the installer's last step.
+    shortcut: Option<String>,
     /// `-Italian`: its words in Italian (with `-UninstallNow`, which reads no choices).
     italian: bool,
     /// `-Drop <folder>`: started from a copy that was moved; the folder it came from is taken away (`place.rs`).
@@ -126,12 +128,14 @@ const COMMIT: &str = env!("HLE_LAUNCHER_COMMIT");
 /// scope, its `PSExecutionPolicyPreference` variable in the child's environment (what
 /// `Set-ExecutionPolicy -Scope Process` sets), not a switch on its command line; the PowerShell it starts
 /// in turn inherits it. A policy set by Group Policy still wins, as it would over the switch.
+/// Without `PSModulePath` it finds its own modules: a launcher opened from a PowerShell 7 window would hand
+/// it that one's, where `Get-FileHash` is not (the checks of what is downloaded need it).
 pub(crate) fn powershell() -> std::process::Command {
     let mut c = std::process::Command::new("powershell.exe");
     // The tests work in a data folder of their own, never in the player's.
     #[cfg(test)]
     c.env("LOCALAPPDATA", std::env::temp_dir().join("hle-launcher-tests"));
-    c.env("PSExecutionPolicyPreference", "Bypass").arg("-NoProfile");
+    c.env("PSExecutionPolicyPreference", "Bypass").env_remove("PSModulePath").arg("-NoProfile");
     c
 }
 
@@ -150,6 +154,7 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
             "italian" => a.italian = true,
             "drop" => a.drop = Some(PathBuf::from(value()?)),
             "uninstallnow" => a.uninstall_now = Some(PathBuf::from(value()?)),
+            "shortcut" => a.shortcut = Some(value()?),
             _ => return Err(format!("Not known: {arg}. Known: -Settings <file>, -Shot <png> [-Page <name>] [-Expert], -After <pid>, -Uninstall.")),
         }
     }
@@ -478,6 +483,8 @@ mod tests {
         assert!(a(&["-Settings"]).is_err());
         assert!(a(&["-Run"]).is_err());
         assert_eq!(a(&["-After", "1234"]).unwrap().after, Some(1234));
+        assert_eq!(a(&["-Shortcut", "desktop"]).unwrap().shortcut.as_deref(), Some("desktop"));
+        assert!(a(&["-Shortcut"]).is_err());
         assert!(a(&["-After", "x"]).is_err());
     }
 

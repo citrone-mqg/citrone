@@ -3,6 +3,16 @@
 What is new, in broad lines, newest first. The launcher's Updates shows the versions here that the copy it
 updates has not got yet. Each version is a `## ` line (date and name) with `- ` lines under it.
 
+## 2026-12-31 1.0.3 Nothing to install first
+
+- **Neither Git nor Visual Studio is needed any more**, to install Citrone and to update it. The tools for building that a PC does not have are downloaded from their makers into Citrone's own folder: about 460 MB (530 on Windows 10), every file checked, nothing installed in Windows, no administrator rights, no restart. Before, the installer put Git, Rust and several GB of C++ tools in Windows. A PC that has them keeps using them.
+- **An update downloads the tools it is missing by itself**: one taken off the PC no longer stops it. The Update page says which are there and which will be downloaded.
+- Citrone can be built on a PC whose user has an accent in the name, and in a folder with square brackets in its name. Before, the build stopped. The desktop shortcut is made for every user's name, in any alphabet. An installation that stopped half-way, for this or for anything else, goes on from there when you open the new `Install-Citrone.cmd`.
+- A launcher opened from a PowerShell 7 window can check what it downloads. Before, every such check failed there.
+- The installer says so when Smart App Control is on, because Windows then stops any program that was just built; the launcher says it too, when an update is stopped by it.
+- The launcher says how long the first preparation of the shaders really takes: about 24 minutes on a fast PC, not 14.
+- Settings, saves, shaders and pipelines already made stay as they are.
+
 ## 2026-12-31 1.0.2 What you change in the game stays
 
 - **F10 and the launcher agree.** What you change in the game is kept, and the launcher shows it when you come back, with a way back. Before, the launcher's own choice returned at the next start. What can change at once does; the few options that need a restart say so, and are kept too.

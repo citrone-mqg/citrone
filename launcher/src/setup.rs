@@ -260,7 +260,9 @@ pub(crate) trait Tell {
 /// The install into `to`: the newest release's zip downloaded, checked and unpacked. Nothing is kept
 /// when a step fails (the half-unpacked folder and the zip go).
 pub(crate) fn install(to: &Path, tell: &mut dyn Tell) -> Result<(), String> {
-    let work = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir).join("hle").join("downloads");
+    // (The tests keep out of the player's own folder.)
+    let local = if cfg!(test) { None } else { std::env::var_os("LOCALAPPDATA").map(PathBuf::from) };
+    let work = local.unwrap_or_else(std::env::temp_dir).join("hle").join("downloads");
     let zip = work.join("hle-setup.zip");
     let part = PathBuf::from(format!("{}.part", to.display()));
     let result = install_steps(to, &zip, &part, &work, tell);

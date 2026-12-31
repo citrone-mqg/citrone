@@ -459,8 +459,12 @@ pub(crate) fn run(args: Args, paths: Paths) -> i32 {
         return uninstall_now(&dir, args.italian);
     }
     let asked_uninstall = args.uninstall;
+    let asked_shortcut = args.shortcut.clone();
     let _ = ARGS.set(args);
     let _ = PATHS.set(paths);
+    if let Some(place) = asked_shortcut {
+        return shortcut_only(&place);
+    }
     if asked_uninstall {
         return uninstall_ask();
     }
@@ -3969,6 +3973,17 @@ fn stop() {
 /// Opens one of the places the window knows (only those): the last log, the logs folder, the
 /// settings file, the repository folder, the cache folder, the last game's report.
 fn open(what: &str) {
+    // The terms of Microsoft's compiler and SDK, which the question before getting them names ($toolsTerms of tools.ps1).
+    let terms = match what {
+        "toolsTerms" => Some(w!("https://go.microsoft.com/fwlink/?LinkId=2179911")),
+        "sdkTerms" => Some(w!("https://aka.ms/WinSDKLicenseURL")),
+        _ => None,
+    };
+    if let Some(page) = terms {
+        // SAFETY: Windows opens the page in the browser; the string is a constant.
+        unsafe { ShellExecuteW(None, w!("open"), page, PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL) };
+        return;
+    }
     let p = paths();
     let target = match what {
         "log" => lock(&RUN).log.clone(),
@@ -4128,6 +4143,20 @@ fn shortcut(start: bool, remove: bool) -> String {
         Ok(lnk) => said("ok", Some(&lnk), &format!("{} {}.", if it { "Fatto:" } else { "Made:" }, lnk.display())),
         Err(e) => said("bad", None, &format!("{} {e}.", if it { "Non fatto:" } else { "Not made:" })),
     }
+}
+
+/// `-Shortcut desktop`, or a folder: the shortcut that opens this program, written there, with no window. The last step of
+/// `Install-Citrone.cmd`: what a script has for it (WScript.Shell) cannot write a path with letters that are not in Windows'
+/// own table, such as a Cyrillic or a Polish user's name on an English Windows.
+fn shortcut_only(place: &str) -> i32 {
+    let folder = if place.eq_ignore_ascii_case("desktop") { desktop() } else { Some(PathBuf::from(place)) };
+    let (Some(folder), Ok(exe)) = (folder, std::env::current_exe()) else { return 1 };
+    let dir = crate::find_repo(Some(&exe), None).or_else(|| exe.parent().map(Path::to_path_buf)).unwrap_or_default();
+    // SAFETY: COM for the shortcut's writing, on this thread only.
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+    }
+    i32::from(write_shortcut(&folder.join(SHORTCUT), &exe, &dir, "").is_err())
 }
 
 /// The shortcut's arguments: `-Settings "<file>"` for a window opened on its own choices file, else none.

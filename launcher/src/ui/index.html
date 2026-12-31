@@ -1377,10 +1377,10 @@ function statusRows() {
   } else if (factsError) add({ id: 'game', name: 'Game', level: 'warn', state: 'Not checked', info: factsError, acts: [again] });
   // The engine: only while it is missing, being made, or was not made.
   warnOf(/^Not built/);
-  if (updRun && updRun.engine) add({ id: 'engine', name: 'Engine', level: 'wait', state: 'Being made', info: init && init.readyMade ? 'Putting the engine back' : 'hle.exe was missing: the launcher builds it with Rust (a few minutes, longer the first time).', extra: talkingBar() });
-  else if (updDone && updDone.code !== 0 && updDone.engine) add({ id: 'engine', name: 'Engine', level: 'bad', state: 'Not built', info: 'Details says why: most often a tool this PC lacks (README.md, Build).',
+  if (updRun && updRun.engine) add({ id: 'engine', name: 'Engine', level: 'wait', state: 'Being made', info: init && init.readyMade ? 'Putting the engine back' : 'hle.exe was missing: the launcher builds it, in a few minutes.', extra: talkingBar() });
+  else if (updDone && updDone.code !== 0 && updDone.engine) add({ id: 'engine', name: 'Engine', level: 'bad', state: 'Not built', info: careUpdateSays() || 'Details says why.',
     acts: [{ label: 'Details', icon: 'log', onclick: () => showUpdateDetails(updDone.lines) }, { label: 'Try again', icon: 'engine', go: true, id: 'engine-again', disabled: !!run, onclick: buildEngine }] });
-  else if (facts && !facts.built) add({ id: 'engine', name: 'Engine', level: 'bad', state: 'Not built', info: S.Build === 'diag' ? 'The diagnostic build is made by hand (README.md, Build).' : 'Play needs it: one click builds it.',
+  else if (facts && !facts.built) add({ id: 'engine', name: 'Engine', level: 'bad', state: 'Not built', info: S.Build === 'diag' ? 'This copy has no diagnostic build. Pick Release under Engine build, on the Diagnostics page.' : 'Play needs it: one click builds it.',
     acts: S.Build === 'diag' ? [] : [{ label: init && init.readyMade ? 'Repair' : 'Build now', icon: 'engine', go: true, id: 'fix-engine', disabled: !!updRun || !!run, onclick: buildEngine }] });
   // AMD's FSR files: only when FSR or frame generation can use them.
   const fw = warnOf(/^AMD FSR files/);
@@ -2052,7 +2052,10 @@ function saveTag(sv) {
 // on Home: launcher.ps1 -Update -EngineOnly. By itself once, when the window finds it missing.
 let engineAuto = false;
 function buildEngine() {
-  if (updRun || run || !init || !init.repo) return;
+  if (updRun || run || !init || !init.repo || careAskTools(facts && facts.engineGets, 'Build the engine?', 'Build now', buildEngineNow)) return;
+  buildEngineNow();
+}
+function buildEngineNow() {
   updDone = null;
   updRun = { state: null, lines: [], engine: true };
   render();
@@ -2062,6 +2065,8 @@ function buildEngine() {
 // Found missing when the window opens: asked first, on a ready-made copy too (it is put back from the
 // release, a download), never begun by itself.
 function askEngine() {
+  // With something to download first, the question that names it is the only one.
+  if (careAskTools(facts && facts.engineGets, 'Build the engine?', 'Build now', buildEngineNow)) return;
   ask(init && init.readyMade
     ? L("This copy's engine is missing. Put it back now? It takes a few minutes; the game is not touched.",
       'Il motore di questa copia manca. Rimetterlo ora? Ci vuole qualche minuto; il gioco non viene toccato.')
@@ -2348,8 +2353,8 @@ function renderUpdates() {
     h('h2', { class: 'disp' }, 'What updating needs'),
     h('div', { class: 'note' }, u && u.mode === 'release'
       ? 'Only the internet: this ready-made copy gets updates already built.'
-      : 'This copy is built from the source: an update needs the same tools as a first build (README.md, Build).'),
-    needs.length ? needs.map(n => h('div', { class: 'check' }, h('span', { class: 'dot', style: 'background:' + (n.ok ? 'var(--ok)' : 'var(--bad)') }),
+      : 'This copy is built on this PC. What building takes and is not here, the update gets by itself.'),
+    needs.length ? needs.map(n => h('div', { class: 'check' }, h('span', { class: 'dot', style: 'background:' + (!n.ok ? 'var(--bad)' : n.get ? 'var(--accent)' : 'var(--ok)') }),
       h('div', { style: 'flex:1;min-width:0' }, h('div', { style: 'font-weight:600;color:var(--text)' }, n.name),
         h('div', { class: 'note selectable', style: 'overflow-wrap:anywhere' }, n.ok ? n.text : n.fix))))
       : h('div', { class: 'note' }, updChecking ? 'Looking…' : u && u.mode === 'release' ? '' : 'Not checked yet.'));
@@ -2412,6 +2417,7 @@ function progressPane() {
 function askUpdate() {
   const u = upd;
   if (!u || !u.canUpdate || careAskUpdate(u)) return;
+  if (careAskTools(u, u.state === 'rebuild' ? 'Build it again?' : 'Update now?', u.state === 'rebuild' ? 'Build now' : 'Update now', careUpdateGo)) return;
   const what = u.state === 'rebuild' ? L('Build this launcher and the engine again from the files that are here', 'Compilare di nuovo questo launcher e il motore dai file che ci sono qui')
     : L(`Download ${u.count} change${u.count === 1 ? '' : 's'} from ${u.source} and build them`, `Scaricare ${u.count} novità da ${u.source} e compilarle`);
   ask(L(`${what}? It takes a few minutes (longer the first time) and the game cannot be started meanwhile. If any step fails, the version you have now stays. The launcher restarts when it is done.`,
@@ -4663,7 +4669,9 @@ function onMessage(m) {
       updRun = null;
       updDone = { code: m.code, lines: Array.isArray(m.lines) ? m.lines : [], engine };
       if (engine) {
-        if (m.code === 0) { updDone = null; toast('The engine is ready.'); planWanted = true; askFacts(); }
+        // (Also when it failed: the tools it got first are here now, and the next question must not ask for them again.)
+        askFacts();
+        if (m.code === 0) { updDone = null; toast('The engine is ready.'); planWanted = true; }
       } else if (m.code !== 0) { upd = null; checkUpdates(); }
       render();
       break;

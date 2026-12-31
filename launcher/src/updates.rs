@@ -144,15 +144,19 @@ pub(crate) fn why(state: &str, lines: &[String]) -> String {
     let (text, fix) = match kind {
         "game" => ("The game is open.", "Close it, then try again."),
         "lock" => ("Another build is running on this PC.", "Try again when it ends."),
-        "needs" => ("Something this PC needs for it is missing.", "The list below says what and where to get it."),
+        "needs" => ("This folder cannot be updated in place.", "The list below says what to do."),
         "changed" => ("Files of the program were changed by hand.", "Put them back, then try again."),
         "own" => ("This copy has changes of its own, so it cannot move forward.", "Get a fresh copy: your saves are kept apart from it."),
         "network" => ("The download did not work.", "Check the internet connection, then try again."),
-        "disk" => ("There is too little room on the disk.", "Make some room (1 GB is enough), then try again."),
+        "disk" => ("There is too little room on the disk.", "Make some room (3 GB is enough), then try again."),
         "denied" => ("Windows did not let the program change its files.", "Check that its folder is not read-only, then try again."),
         "inuse" => ("A file is in use by another program.", "Close what uses it, then try again."),
         "virus" => ("The antivirus stopped one of the new files.", "Its history says which one and why."),
         "checksum" => ("The download came damaged.", "Try again."),
+        "policy" => (
+            "Smart App Control, in this Windows, stopped a program that was just built.",
+            "Citrone is built on this PC, so it needs it off: Windows Security, App & browser control.",
+        ),
         "memory" => ("The PC ran out of memory while building.", "Close other programs, then try again."),
         "gone" => ("The files of the version before are not whole any more.", "Stay on this one: the next update will come as usual."),
         "moved" => ("The files are not the ones that update left.", "Stay on this one: the next update will come as usual."),
@@ -164,7 +168,8 @@ pub(crate) fn why(state: &str, lines: &[String]) -> String {
 
 /// The kind of a failure by what the tools wrote: Windows' own error numbers, the same in every language.
 fn from_lines(lines: &[String]) -> Option<&'static str> {
-    const SIGNS: [(&str, &str); 11] = [
+    const SIGNS: [(&str, &str); 12] = [
+        ("(os error 4551)", "policy"),
         ("(os error 112)", "disk"),
         ("(os error 39)", "disk"),
         ("LNK1180", "disk"),

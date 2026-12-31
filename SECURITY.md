@@ -12,13 +12,17 @@ Source code only. This repository and its releases hold no `.exe`, no `.dll` and
 someone gives you a ready-made Citrone program, it does not come from here.
 
 `Install-Citrone.cmd` is a text file that builds Citrone on your PC. [README.md](README.md#the-whole-file) shows all of
-it, says what each step does and gives its SHA-256.
+it, says what each step does and gives its SHA-256. The build tools your PC does not have come from their makers' own
+sites: [scripts/tools.ps1](scripts/tools.ps1) has the address, the size and the SHA-256 of every file, and one that differs
+is thrown away. They stay in Citrone's folder and are not installed in Windows.
 
 ## Antivirus
 
 - The programs are built on your own PC, so they carry no signature and no antivirus has seen them before. Some engines
   judge new files by their traits and may flag them (labels ending in `!ml`, or "malicious confidence"): that is a guess,
   not a known threat. Do not turn your antivirus off for it: open an issue with the name of the file and of the detection.
+- **Smart App Control** (some Windows 11 PCs have it on) stops every program that was just built and has no paid signature, so Citrone
+  cannot be built while it is on. The installer says so before it starts, and does not touch it.
 - Windows may warn about `Install-Citrone.cmd` when it was downloaded with a browser, because it has no known publisher.
   Read it before you open it, and compare its SHA-256. VirusTotal's report on it, 2026-12-31:
-  [0 detections out of 62 engines](https://www.virustotal.com/gui/file/4f7d754a07734b2c42562fd16278eab94a0bab29dd1b38a755e31b708ebce55f).
+  [0 detections out of 59 engines](https://www.virustotal.com/gui/file/39116f40129fd88adcb3f78a73cc7cbf4861b8cd8ac6abc2abb390307ced2643).

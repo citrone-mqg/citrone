@@ -3,7 +3,7 @@
 <p align="center">
 <a href="https://github.com/citrone-mqg/citrone/releases/latest"><img src="docs/images/badge-version.svg" alt="Latest version"></a>
 <a href="LICENSE"><img src="docs/images/badge-license.svg" alt="License: GPL-3.0-or-later"></a>
-<a href="https://www.virustotal.com/gui/file/4f7d754a07734b2c42562fd16278eab94a0bab29dd1b38a755e31b708ebce55f"><img src="docs/images/badge-antivirus.svg" alt="Antivirus: 0 detections out of 62"></a>
+<a href="https://www.virustotal.com/gui/file/39116f40129fd88adcb3f78a73cc7cbf4861b8cd8ac6abc2abb390307ced2643"><img src="docs/images/badge-antivirus.svg" alt="Antivirus: 0 detections out of 59"></a>
 <a href="#install"><img src="docs/images/badge-source.svg" alt="Downloads: source only"></a>
 </p>
 
@@ -104,12 +104,12 @@ Citrone stands on an open-source project and on the work of its community ([Orig
 - A counter on **F9** in three sizes, with the card's memory and the last minute's frames. Generated frames are never added in.
 - Italian everywhere.
 
-2,335 automated tests passed on this version (2026-12-31).
+2,344 automated tests passed on this version (2026-12-31).
 
 ## Install
 
-You need Windows 10 or 11 (64 bit), about 2 GB free for the source and the build, and some GB more for the build
-tools if they are not there yet.
+You need Windows 10 or 11 (64 bit) and about 3 GB free. **Nothing has to be installed first**: neither Git nor Visual Studio.
+The tools for building that your PC does not have are downloaded into Citrone's own folder, about 460 MB (530 on Windows 10), and are not installed in Windows.
 
 **With a double-click.** Open [Install-Citrone.cmd](Install-Citrone.cmd), press **Download raw file** (the arrow at the
 top right of the file), then open the file you downloaded. Windows may warn that it comes from the internet and has no
@@ -130,9 +130,9 @@ three to five minutes; processors with fewer cores take longer. If the build sto
 
 | Step | What happens | Where it comes from | What checks it |
 |---|---|---|---|
-| 1 | It lists what is missing and what it will do, and asks. A folder with other things in it, or a drive with less than 2 GB free, stops it there | your PC | you |
-| 2 | It installs what is missing: Git, Rust, Microsoft's C++ tools with the Windows SDK, and WebView2 (it shows the launcher's page) where Windows does not have it | their makers, through `winget`, Microsoft's package manager, which shows their terms | `winget` compares each download's SHA-256 |
-| 3 | It downloads this source code into `%LOCALAPPDATA%\Programs\Citrone`, or the folder you picked | this repository, over https | Git's own hashes |
+| 1 | It lists what is missing and what it will do, and asks. A folder with other things in it, or a drive with too little room, stops it there | your PC | you |
+| 2 | It downloads this source code into `%LOCALAPPDATA%\Programs\Citrone`, or the folder you picked. If your PC has no Git, it gets Git's portable copy first | this repository; Git for Windows, on GitHub too | Git's own hashes; the SHA-256 in the script |
+| 3 | It gets the rest of what is missing: Rust, Microsoft's C++ compiler and the Windows SDK. They are unpacked in `target\tools` of that folder | rust-lang.org; Microsoft, and its packages on nuget.org | the size and the SHA-256 of every file, all written in [scripts/tools.ps1](scripts/tools.ps1) |
 | 4 | It builds the engine and the launcher there | the libraries of `Cargo.lock`, from crates.io | cargo compares each library's SHA-256 with the one in `Cargo.lock` |
 | 5 | It makes the desktop shortcut and opens the launcher | your PC | |
 
@@ -140,9 +140,15 @@ What it does **not** do:
 
 - it downloads no program of ours, in any form, and runs no hidden or encoded command;
 - it does not touch the antivirus, its exclusions, the firewall or PowerShell's settings;
-- it does not ask for administrator rights for itself. Only the installers of the build tools may ask, and Windows
-  shows whose they are;
+- it installs no build tool in Windows and never asks for administrator rights. One thing goes into Windows, for your user
+  alone and only where it is missing (some Windows 10): Microsoft's WebView2, which shows the launcher's page, with
+  Microsoft's own installer, run only if its signature is valid;
 - it adds no service and nothing that starts with Windows, and sends nothing about you or your PC.
+
+Microsoft's compiler and SDK come under Microsoft's terms ([compiler](https://go.microsoft.com/fwlink/?LinkId=2179911),
+[SDK](https://aka.ms/WinSDKLicenseURL)): the script shows both links before you press **Y**. If your PC already has Git,
+this very version of Rust or the C++ tools (Visual Studio 2022 or newer, with a Windows 11 SDK), it uses those and
+downloads only the rest.
 
 ### The whole file
 
@@ -155,8 +161,9 @@ rem  Install-Citrone.cmd -- installs Citrone by building it on this PC from its 
 rem
 rem  This is a text file: open it with Notepad and read it, everything it does is below, in this order.
 rem    1. says what it is about to do and asks: nothing happens before you press Y
-rem    2. gets the build tools and WebView2, if they are missing, with winget, Microsoft's own package manager
-rem    3. downloads the source code with Git, into %LOCALAPPDATA%\Programs\Citrone
+rem    2. downloads the source code with Git, into %LOCALAPPDATA%\Programs\Citrone
+rem    3. gets what building takes and this PC has not, from its makers, into that same folder: Git, Rust and
+rem       Microsoft's C++ tools are only unpacked there, not installed in Windows (scripts\tools.ps1 of the source code)
 rem    4. builds it here with cargo (--locked: each library must match the SHA-256 kept in Cargo.lock)
 rem    5. makes a desktop shortcut and opens the launcher (its Settings move it or uninstall it)
 rem  It downloads no program of ours, hides nothing, leaves the antivirus and Windows' settings alone, and
@@ -164,17 +171,25 @@ rem  starts nothing with Windows. Another folder: press F when it asks, or Insta
 setlocal EnableExtensions DisableDelayedExpansion
 title Citrone
 set "SOURCE=https://github.com/citrone-mqg/citrone"
+set "GITFILE=https://github.com/git-for-windows/git/releases/download/v2.56.1.windows.2/MinGit-2.56.1.2-64-bit.zip"
+set "GITSUM=E9A9CAD9BE796C049D2BF709AADB728D85615011675B8E0C67548BDA66F30D28"
+set "OWNGIT=target\tools\git-2.56.1.2"
 set "DEST=%LOCALAPPDATA%\Programs\Citrone"
 if not "%~1"=="" for %%p in ("%~1\.") do set "DEST=%%~fp"
 set "PF86=%ProgramFiles(x86)%"
-set "PATH=%PATH%;%ProgramFiles%\Git\cmd;%LOCALAPPDATA%\Programs\Git\cmd;%USERPROFILE%\.cargo\bin"
+set "SYS=%SystemRoot%\System32"
+rem  (Windows PowerShell finds its own modules again when this file was started from a newer PowerShell.)
+set "PSModulePath="
+set "PATH=%PATH%;%ProgramFiles%\Git\cmd;%LOCALAPPDATA%\Programs\Git\cmd"
 
 rem  --- Already installed: only opened. It updates itself from its Update page.
 :place
 set "EXE=%DEST%\target\release\hle-launcher.exe"
 set "ENGINE=%DEST%\target\release\hle.exe"
+set "PART=%DEST%.part"
 if exist "%EXE%" if exist "%ENGINE%" goto open
 rem  A build that was cut short is taken up again. Half a download, or a folder with other things in it, is left alone.
+if exist "%DEST%\.git" if not exist "%DEST%\.git\index" goto half
 if exist "%DEST%\.git" if not exist "%DEST%\launcher\Cargo.toml" goto half
 if not exist "%DEST%\.git" for /f "delims=" %%x in ('dir /b /a "%DEST%" 2^>nul') do goto half
 
@@ -185,12 +200,21 @@ echo   Citrone will be built on this PC from its source code.
 echo.
 echo     Source code   %SOURCE%
 for %%p in ("%DEST%") do echo     Folder        %%~p
-echo     Room          about 2 GB on that drive
-if defined NO_GIT  echo     To install    Git                     (winget: Git.Git)
-if defined NO_RUST echo     To install    Rust                    (winget: Rustlang.Rustup)
-if defined NO_CPP  echo     To install    Microsoft C++ tools     (winget: Microsoft.VisualStudio.2022.BuildTools)
-if defined NO_CPP  echo                   Several GB. Windows asks for permission: it is Microsoft's installer.
-if defined NO_WEB  echo     To install    Microsoft WebView2      (winget: Microsoft.EdgeWebView2Runtime)
+echo     Room          about %ROOM% GB on that drive
+if defined LACKS echo.
+if defined LACKS echo   Some of what building takes is not on this PC. It is downloaded into that folder, not installed in Windows:
+if defined NO_GIT  echo     Git                               50 MB   from Git for Windows (github.com)
+if defined NO_RUST echo     Rust                             100 MB   from rust-lang.org (172 MB on Windows 10)
+if defined NO_CPP  echo     C++ compiler and Windows SDK     306 MB   from Microsoft
+if defined NO_WEB  echo.
+if defined NO_WEB  echo   Microsoft's WebView2, which shows the launcher's page, is not in this Windows: its own installer adds it.
+if defined NO_CPP  echo.
+if defined NO_CPP  echo   Microsoft's compiler and SDK come under Microsoft's terms. Pressing Y says that you accept them:
+if defined NO_CPP  echo     https://go.microsoft.com/fwlink/?LinkId=2179911
+if defined NO_CPP  echo     https://aka.ms/WinSDKLicenseURL
+if defined SMART   echo.
+if defined SMART   echo   Smart App Control is on in this Windows: it stops programs that were just built, so this will not get to the end.
+if defined SMART   echo   It is in Windows Security, "App & browser control". Citrone does not touch it.
 echo.
 echo   Nothing has been changed so far.
 echo.
@@ -198,47 +222,61 @@ choice /C YNF /N /M "  Go on? [Y] yes  [N] no  [F] another folder "
 if errorlevel 3 goto folder
 if errorlevel 2 goto stopped
 if not errorlevel 1 goto stopped
-if not exist "%DEST%\.git" powershell -NoProfile -Command "try { $room = (New-Object IO.DriveInfo ([IO.Path]::GetPathRoot($env:DEST))).AvailableFreeSpace } catch { }; if ($null -ne $room -and $room -lt 2GB) { exit 1 } else { exit 0 }" || goto noroom
+if not exist "%DEST%\.git" powershell -NoProfile -Command "try { $room = (New-Object IO.DriveInfo ([IO.Path]::GetPathRoot($env:DEST))).AvailableFreeSpace } catch { }; if ($null -ne $room -and $room -lt [int]$env:ROOM * 1GB) { exit 1 } else { exit 0 }" || goto noroom
 
-rem  --- 2. The tools that are missing, from their makers. winget checks each download's SHA-256.
-if not defined NO_GIT if not defined NO_RUST if not defined NO_CPP if not defined NO_WEB goto code
-where winget >nul 2>&1 || goto nowinget
-if defined NO_GIT  winget install --exact --id Git.Git --source winget
-if defined NO_RUST winget install --exact --id Rustlang.Rustup --source winget
-if defined NO_CPP  winget install --exact --id Microsoft.VisualStudio.2022.BuildTools --source winget --override "--passive --wait --norestart --add Microsoft.VisualStudio.Component.VC.Tools.x86.x64 --add Microsoft.VisualStudio.Component.Windows11SDK.26100"
-if defined NO_WEB  winget install --exact --id Microsoft.EdgeWebView2Runtime --source winget
-call :look
-if defined NO_GIT  goto notools
-if defined NO_RUST goto notools
-if defined NO_CPP  goto notools
-
-rem  --- 3. The source code.
-:code
+rem  --- 2. The source code. Without Git on this PC, its portable copy first: checked by its SHA-256, unpacked beside the
+rem  folder, then moved inside it. (That copy trusts the certificates Windows trusts, as a browser does.)
 echo.
 echo   Downloading the source code
-if exist "%DEST%\.git" goto build
-git clone --branch main --single-branch "%SOURCE%" "%DEST%"
-if errorlevel 1 goto failed
+set "GIT=git"
+set "GITSSL="
+if not defined NO_GIT if not defined OWN goto source
+set "GIT=%DEST%\%OWNGIT%\cmd\git.exe"
+set "GITSSL=-c http.sslBackend=schannel -c http.schannelCheckRevoke=false"
+if not defined NO_GIT goto source
+if exist "%PART%\git" rd /s /q "%PART%"
+mkdir "%PART%\git" || goto failed
+pushd "%PART%" || goto failed
+"%SYS%\curl.exe" -#fL --retry 3 --ssl-no-revoke -o git.zip "%GITFILE%" || goto failed
+powershell -NoProfile -Command "if ((Get-FileHash -Algorithm SHA256 -LiteralPath ($env:PART + '\git.zip')).Hash -ne $env:GITSUM) { exit 1 }" || goto notgit
+cd git
+"%SYS%\tar.exe" -xf ..\git.zip || goto failed
+popd
+set "GIT=%PART%\git\cmd\git.exe"
+:source
+if not exist "%DEST%\.git" goto clone
+rem  (What was left half-way is brought up to date first: a newer version may be what lets it get to the end. Git is told
+rem  to trust that folder, because some drives, such as exFAT ones, keep no owner for it.)
+"%GIT%" -C "%DEST%" %GITSSL% -c "safe.directory=%DEST:\=/%" -c core.autocrlf=true pull --ff-only "%SOURCE%" main && goto keepgit
+if not exist "%DEST%\scripts\tools.ps1" goto failed
+echo   The newest version did not come (the reason is above): going on with the one that is here.
+goto keepgit
+:clone
+"%GIT%" clone %GITSSL% -c core.autocrlf=true --branch main --single-branch "%SOURCE%" "%DEST%" || goto failed
 rem  This note lets the launcher move or uninstall this folder. A copy somebody downloaded by hand has none.
 > "%DEST%\.git\citrone-installer" echo Downloaded by Install-Citrone.cmd
+:keepgit
+if defined NO_GIT if not exist "%DEST%\target\tools" mkdir "%DEST%\target\tools"
+if defined NO_GIT if exist "%DEST%\%OWNGIT%" rd /s /q "%DEST%\%OWNGIT%"
+rem  (An antivirus may still be reading what was just unpacked: tried for a few seconds.)
+if defined NO_GIT powershell -NoProfile -Command "foreach ($n in 1..9) { try { [IO.Directory]::Move($env:PART + '\git', $env:DEST + '\' + $env:OWNGIT); break } catch { Start-Sleep 1 } }"
+if defined NO_GIT rd /s /q "%PART%"
+if not exist "%DEST%\scripts\tools.ps1" goto half
 
-rem  --- 4. The build: the engine, then the launcher. The Rust version is the one in rust-toolchain.toml.
-:build
+rem  --- 3. The rest of what building takes: scripts\tools.ps1 has the address, the size and the SHA-256 of every file.
+if defined LACKS echo.
+if defined LACKS echo   Getting what building takes
+powershell -NoProfile -ExecutionPolicy RemoteSigned -File "%DEST%\scripts\tools.ps1" -Fetch || goto failed
+
+rem  --- 4. The build: cargo build --locked --release for the engine, then for the launcher.
 echo.
 echo   Building: this takes several minutes and uses the whole processor
-pushd "%DEST%" || goto failed
-rustup toolchain install --no-self-update || rustup show
-cargo build --locked --release
-if errorlevel 1 goto failed
-cd launcher
-cargo build --locked --release
-if errorlevel 1 goto failed
-popd
+powershell -NoProfile -ExecutionPolicy RemoteSigned -File "%DEST%\scripts\tools.ps1" -Make || goto failed
 if not exist "%EXE%" goto failed
 if not exist "%ENGINE%" goto failed
 
-rem  --- 5. The desktop shortcut and the launcher.
-powershell -NoProfile -Command "$s = (New-Object -ComObject WScript.Shell).CreateShortcut([Environment]::GetFolderPath('Desktop') + '\Citrone.lnk'); $s.TargetPath = $env:EXE; $s.WorkingDirectory = $env:DEST; $s.Save()"
+rem  --- 5. The desktop shortcut, made by the launcher just built, and the launcher.
+start "" /wait /D "%DEST%" "%EXE%" -Shortcut desktop
 echo.
 for %%p in ("%DEST%") do echo   Installed in %%~p
 :open
@@ -258,35 +296,38 @@ for %%p in ("%PICK%\.") do if /i "%%~nxp"=="Citrone" (set "DEST=%%~fp") else set
 for %%p in ("%DEST%") do set "DEST=%%~fp"
 goto place
 
-rem  --- What this PC lacks: NO_GIT, NO_RUST, NO_CPP (the 64-bit C++ tools, and a Windows SDK with dxc), NO_WEB
-rem  (WebView2, which shows the launcher's page: Windows 11 has it, some Windows 10 do not).
+rem  --- What this PC and that folder lack: NO_GIT, NO_RUST, NO_CPP (the 64-bit C++ tools, and a Windows SDK with dxc), NO_WEB
+rem  (WebView2: Windows 11 has it, some Windows 10 do not). SMART: Smart App Control is on.
 :look
 set "NO_GIT="
 set "NO_RUST="
 set "NO_CPP=1"
 set "NO_WEB="
+set "OWN="
+set "VS="
+set "SDK="
+set "SMART="
+set "LACKS="
+set "ROOM=2"
 set "WEB=Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
 where git >nul 2>&1 || set "NO_GIT=1"
-where rustup >nul 2>&1 || set "NO_RUST=1"
-for /f "usebackq delims=" %%i in (`"%PF86%\Microsoft Visual Studio\Installer\vswhere.exe" -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath 2^>nul`) do set "NO_CPP="
-dir /b /s "%PF86%\Windows Kits\10\bin\dxc.exe" >nul 2>&1 || set "NO_CPP=1"
+set "RUST=%RUSTUP_HOME%"
+if not defined RUST set "RUST=%USERPROFILE%\.rustup"
+if not exist "%RUST%\toolchains\1.98.1-x86_64-pc-windows-msvc\bin\cargo.exe" set "NO_RUST=1"
+for /f "usebackq delims=" %%i in (`"%PF86%\Microsoft Visual Studio\Installer\vswhere.exe" -products * -version 17 -property installationPath 2^>nul`) do for /d %%m in ("%%i\VC\Tools\MSVC\*") do if exist "%%m\bin\Hostx64\x64\link.exe" set "VS=1"
+for /d %%d in ("%PF86%\Windows Kits\10\bin\10.0.*") do if "%%~nxd" GEQ "10.0.22621.0" if exist "%%d\x64\dxc.exe" if exist "%%d\x64\rc.exe" if exist "%PF86%\Windows Kits\10\Lib\%%~nxd\um\x64\kernel32.lib" if exist "%PF86%\Windows Kits\10\Include\%%~nxd\um\d3d12.h" set "SDK=1"
+if defined VS if defined SDK set "NO_CPP="
 reg query "HKLM\SOFTWARE\WOW6432Node\%WEB%" /v pv >nul 2>&1 || reg query "HKCU\Software\%WEB%" /v pv >nul 2>&1 || set "NO_WEB=1"
+reg query "HKLM\SYSTEM\CurrentControlSet\Control\CI\Policy" /v VerifiedAndReputablePolicyState 2>nul | "%SYS%\find.exe" "0x1" >nul && set "SMART=1"
+if exist "%DEST%\%OWNGIT%\cmd\git.exe" if exist "%DEST%\%OWNGIT%\ucrt64\bin\git.exe" set "OWN=1"
+if defined OWN set "NO_GIT="
+if exist "%DEST%\target\tools\rust-1.98.1" set "NO_RUST="
+if exist "%DEST%\target\tools\cpp-14.44-26100" set "NO_CPP="
+if defined NO_GIT  set "LACKS=1"
+if defined NO_RUST set "LACKS=1"
+if defined NO_CPP  set "LACKS=1"
+if defined NO_CPP  set "ROOM=3"
 exit /b 0
-
-:nowinget
-echo.
-echo   winget is not on this PC. Get "App Installer" from the Microsoft Store, or install these by hand:
-if defined NO_GIT  echo     Git                  https://git-scm.com/download/win
-if defined NO_RUST echo     Rust                 https://rustup.rs
-if defined NO_CPP  echo     Microsoft C++ tools  https://visualstudio.microsoft.com/visual-cpp-build-tools/
-if defined NO_WEB  echo     Microsoft WebView2   https://developer.microsoft.com/microsoft-edge/webview2/
-goto stopped
-
-:notools
-echo.
-echo   A tool is still missing. If the C++ tools were there already without C++, open "Visual Studio Installer",
-echo   press Modify and tick "Desktop development with C++". Then open this file again.
-goto stopped
 
 :half
 echo.
@@ -301,11 +342,18 @@ goto folder
 
 :noroom
 echo.
-echo   Too little room on that drive: the source code and the build take about 2 GB. Make some room, or open
+echo   Too little room on that drive: Citrone and what it is built with take about %ROOM% GB. Make some room, or open
 echo   this file again and press F to install on another drive. Nothing has been changed.
 goto stopped
 
+:notgit
+echo.
+echo   The Git that came is not the file its maker published (its SHA-256 differs), so it is not used. Try again later.
+
 :failed
+rem  (The Git got for the download is of no use without it; another run gets it again.)
+cd /d "%SYS%"
+if defined NO_GIT if exist "%PART%\git" rd /s /q "%PART%"
 echo.
 echo   Not finished: the reason is in the lines above. Open this file again to go on from here, or delete
 for %%p in ("%DEST%") do echo   %%~p
@@ -322,14 +370,16 @@ exit /b 1
 **Check the file you downloaded.** Its SHA-256 has to be this one:
 
 ```text
-  SHA-256  4f7d754a07734b2c42562fd16278eab94a0bab29dd1b38a755e31b708ebce55f
+  SHA-256  39116f40129fd88adcb3f78a73cc7cbf4861b8cd8ac6abc2abb390307ced2643
 ```
 
 ```powershell
-Get-FileHash "$env:TEMP\Install-Citrone.cmd"
+Get-FileHash "$HOME\Downloads\Install-Citrone.cmd"
 ```
 
-VirusTotal's report on this very file, 2026-12-31: [0 detections out of 62 engines](https://www.virustotal.com/gui/file/4f7d754a07734b2c42562fd16278eab94a0bab29dd1b38a755e31b708ebce55f).
+(The line for PowerShell puts the file in `$env:TEMP`, not in `$HOME\Downloads`.)
+
+VirusTotal's report on this very file, 2026-12-31: [0 detections out of 59 engines](https://www.virustotal.com/gui/file/39116f40129fd88adcb3f78a73cc7cbf4861b8cd8ac6abc2abb390307ced2643).
 
 **Check the source.** Everything that is built is in this repository. The commit your copy was built
 from is in the launcher's **Update** page and on the first lines of the log.
@@ -347,6 +397,16 @@ cd ..
 .\launcher.cmd
 ```
 
+Without them, download the source code as a zip (**Code**, **Download ZIP**), unpack it and, in a PowerShell window in that folder:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\tools.ps1 -Fetch
+powershell -ExecutionPolicy Bypass -File scripts\tools.ps1 -Make
+.\launcher.cmd
+```
+
+The first line gets the build tools into that folder, the second builds. A copy made from the zip does not update itself.
+
 **What the launcher downloads later**, only when you press the button for it:
 
 | What | From | Check |
@@ -357,7 +417,8 @@ cd ..
 | NVIDIA's DLSS, NVIDIA cards only | NVIDIA's DLSS SDK on GitHub | SHA-256 and NVIDIA's digital signature |
 
 **What it changes on the PC.** Its folder, the desktop shortcut, its line in Windows' installed apps (so that Windows can
-uninstall it), and `%LOCALAPPDATA%\hle` (settings, caches, logs, saves and their backups). How to report a security problem: [SECURITY.md](SECURITY.md).
+uninstall it), and `%LOCALAPPDATA%\hle` (settings, caches, logs, saves and their backups). If your PC has Rust already, the
+libraries Citrone is built with are kept where Rust keeps those of every program (`%USERPROFILE%\.cargo`). How to report a security problem: [SECURITY.md](SECURITY.md).
 
 ## First start
 
@@ -387,6 +448,9 @@ driver's shader memory, but they are tested less. Any card needs DirectX ray tra
 
 **Why is there no program to download?** So that nobody has to trust one. You read the source, your PC builds it.
 
+**Do I have to install Git, Rust or Visual Studio?** No. What is missing is downloaded into Citrone's own folder, from its
+makers, and goes away with it.
+
 **Why is the first start so long?** Every shader is made once, before play instead of during it.
 Later starts take well under a minute.
 
@@ -396,18 +460,19 @@ there, press **Problem** in the launcher, make the log pack and open an [issue](
 ## Updates and removal
 
 **Updates.** The launcher says when there is something new and what it is. **Update now** downloads the new source code
-and builds it, after you confirm; if a step fails, the version you had stays.
+and builds it, after you confirm; if a step fails, the version you had stays. A build tool that is missing is got the same way.
 
-**Versions** are `1.0.0`, `1.0.1`, `1.0.2` and so on, the last number growing by one each time. The number is in
+**Versions** are `1.0.1`, `1.0.2`, `1.0.3` and so on, the last number growing by one each time. The number is in
 [VERSION](VERSION), what changed in [CHANGELOG.md](CHANGELOG.md).
 
 **To move it**, open **Settings**, **Folders** in the launcher and press **Move**. It is copied first, then opened from
 there; the old folder goes only after that.
 
-**To remove it**, press **Uninstall** in **Settings**, or in Windows' installed apps. By hand it is the same: close it, delete
-`%LOCALAPPDATA%\Programs\Citrone` and the desktop shortcut. Your saves and settings stay in `%LOCALAPPDATA%\hle`: delete
-that too only if you do not want them. The game's own files are never touched. Git, Rust and the C++ tools are uninstalled
-from Windows' installed apps, if nothing else uses them.
+**To remove it**, press **Uninstall** in **Settings**, or in Windows' installed apps. If the launcher does not open any
+more, delete its folder (`%LOCALAPPDATA%\Programs\Citrone`, or the one you chose) and its shortcuts by hand: only its line in
+Windows' installed apps is left then. Your saves and settings stay in `%LOCALAPPDATA%\hle`: delete
+that too only if you do not want them. The game's own files are never touched. The build tools the installer got are in
+Citrone's folder and go away with it.
 
 ## Names
 

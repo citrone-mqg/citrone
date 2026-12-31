@@ -1,6 +1,10 @@
 [workspace]
 resolver = "3"
-members = ["crates/*", "apps/*"]
+# Named one by one: cargo reads "crates/*" together with the folder above it, and finds nothing in one with [ ] in its name.
+members = [
+    "crates/hle-core", "crates/hle-formats", "crates/hle-game", "crates/hle-gpu", "crates/hle-loader", "crates/hle-pe",
+    "crates/hle-pipeline", "crates/hle-shader", "crates/hle-system", "crates/hle-tracy", "apps/hle",
+]
 
 [workspace.package]
 version = "0.1.0"

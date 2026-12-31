@@ -1,11 +1,12 @@
 # When something goes wrong
 
-Start here: most problems are one of the first six. Names in **bold** are the launcher's own. The tabs **System** and
+Start here: most problems are one of the first seven. Names in **bold** are the launcher's own. The tabs **System** and
 **Diagnostics** show with **Advanced** on, at the foot of the launcher's list; **Lab** shows with testers' mode on, in
 **Settings**.
 
 | What you see | Go to |
 |---|---|
+| `Install-Citrone.cmd` ends with **Not finished**, or an update fails | [The installation](#the-installation) |
 | The launcher will not start the game, or Home shows a warning | [Before the start](#before-the-start) |
 | Nothing answers at the first menu, or the picture is grey | [The first start](#the-first-start) |
 | The game closes with "device removed" or `0x887A0005` / `0x887A0006` | [The graphics driver stopped the game](#the-graphics-driver-stopped-the-game) |
@@ -26,6 +27,19 @@ Start here: most problems are one of the first six. Names in **bold** are the la
 
 An engine setting written here as `HLE_SOMETHING=1` goes in **Diagnostics**, **Extra settings**. Several are separated by
 `;`. All of them: [environment-variables.md](environment-variables.md).
+
+## The installation
+
+The reason is in the lines above **Not finished**, or in the update's **Details**. Opening `Install-Citrone.cmd` again
+goes on from where it stopped: what was downloaded is kept.
+
+| What it says | What to do |
+|---|---|
+| `could not be downloaded` | The connection dropped, or something blocks it: a VPN, a proxy, a firewall. Try again later, or from another network. The addresses are in [tools.ps1](../scripts/tools.ps1) |
+| `is not the file its maker published` | It came damaged twice, or something on the way changes it: try from another network |
+| `was taken away as soon as it was written` | An antivirus removed one of the tools: its history says which one and why |
+| `too little room` | The first installation takes about 3 GB, an update about 1 GB. Make some room, or press **F** in the installer and pick another drive |
+| An error of `cargo`, `link` or `dxc` while it builds with your own Rust or Visual Studio | Let it use its own copies. In a PowerShell window in Citrone's folder: `powershell -ExecutionPolicy Bypass -File scripts\tools.ps1 -Fetch -Make -OwnOnly` (456 MB, Microsoft's part under [Microsoft's terms](../README.md#install)). Updates use them from then on |
 
 ## Before the start
 
