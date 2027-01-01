@@ -4,7 +4,7 @@
 <a href="https://github.com/citrone-mqg/citrone/releases/latest"><img src="docs/images/badge-version.svg" alt="Latest version"></a>
 <a href="LICENSE"><img src="docs/images/badge-license.svg" alt="License: GPL-3.0-or-later"></a>
 <a href="https://www.virustotal.com/gui/file/39116f40129fd88adcb3f78a73cc7cbf4861b8cd8ac6abc2abb390307ced2643"><img src="docs/images/badge-antivirus.svg" alt="Antivirus: 0 detections out of 59"></a>
-<a href="#install"><img src="docs/images/badge-source.svg" alt="Downloads: source only"></a>
+<a href="#what-the-installer-does"><img src="docs/images/badge-source.svg" alt="Downloads: source only"></a>
 </p>
 
 **Console code, running natively on your PC.**
@@ -13,13 +13,49 @@ Citrone is a translation layer for Windows, tuned for AMD Radeon and Ryzen. The 
 your processor. Around it, Citrone provides the system services it expects, turns its graphics commands into Direct3D 12
 and recompiles its shaders for your card. Nothing is interpreted, and there is no virtual console in between.
 
+## Install
+
+<p align="center">
+<a href="https://github.com/citrone-mqg/citrone/releases/latest/download/Install-Citrone.cmd"><img src="docs/images/button-install.svg" width="420" alt="Download Install-Citrone.cmd"></a>
+</p>
+
+1. **Click the button.** [Install-Citrone.cmd](https://github.com/citrone-mqg/citrone/releases/latest/download/Install-Citrone.cmd)
+   downloads at once: a small text file, [printed in full below](#the-whole-file).
+2. **Open the file you downloaded** and press **Y**. It gets what is missing, builds Citrone on your PC and opens the launcher.
+
+You need Windows 10 or 11 (64 bit), about 3 GB free and your own copy of the title: none of its files are here.
+**Nothing has to be installed first**, neither Git nor Visual Studio.
+
+The browser or Windows may warn that the file comes from the internet and has no known publisher: that is so for any script without a
+paid signature. You can [check it](#safety) before you open it.
+
+<details>
+<summary><b>Or with one line in PowerShell</b></summary>
+
+It downloads the same file and opens it:
+
+```powershell
+irm https://raw.githubusercontent.com/citrone-mqg/citrone/main/Install-Citrone.cmd -OutFile "$env:TEMP\Install-Citrone.cmd"; & "$env:TEMP\Install-Citrone.cmd"
+```
+
+</details>
+
+<details>
+<summary><b>What to expect</b></summary>
+
+- It first shows what it will do, and does nothing until you press **Y**; **F** picks another folder.
+- The tools for building that your PC does not have are downloaded into Citrone's own folder, about 460 MB (530 on
+  Windows 10), and are not installed in Windows.
+- On a Ryzen 9 5900X the build took three to five minutes; processors with fewer cores take longer.
+- If the build stops half-way, open the file again: it goes on from there.
+
+</details>
+
 | 52 fps | 0 | 1 script | 0 programs to download |
 |:---:|:---:|:---:|:---:|
 | average over 21 minutes of play, menus and map left out, 1440p, no generated frames | errors in the log of that match | you can read all of it, then it builds everything on your PC | only source code is here |
 
-You need your own copy of the title: none of its files are in this repository.
-
-[Install](#install) · [Performance](#performance) · [What we built](#what-we-built) · [First start](#first-start) ·
+[Performance](#performance) · [What we built](#what-we-built) · [First start](#first-start) ·
 [Questions](#questions) · [Safety](#safety) · [Origins](#origins)
 
 ## Why Citrone
@@ -105,24 +141,6 @@ Citrone stands on an open-source project and on the work of its community ([Orig
 - Italian everywhere.
 
 2,344 automated tests passed on this version (2026-12-31).
-
-## Install
-
-You need Windows 10 or 11 (64 bit) and about 3 GB free. **Nothing has to be installed first**: neither Git nor Visual Studio.
-The tools for building that your PC does not have are downloaded into Citrone's own folder, about 460 MB (530 on Windows 10), and are not installed in Windows.
-
-**With a double-click.** Open [Install-Citrone.cmd](Install-Citrone.cmd), press **Download raw file** (the arrow at the
-top right of the file), then open the file you downloaded. Windows may warn that it comes from the internet and has no
-known publisher: that is so for any script without a paid signature. Read it first, it is all [below](#the-whole-file).
-
-**With one line**, in a PowerShell window. It downloads the same file and opens it:
-
-```powershell
-irm https://raw.githubusercontent.com/citrone-mqg/citrone/main/Install-Citrone.cmd -OutFile "$env:TEMP\Install-Citrone.cmd"; & "$env:TEMP\Install-Citrone.cmd"
-```
-
-Either way it first shows what it will do, and does nothing until you press **Y**; **F** picks another folder. On a Ryzen 9 5900X the build took
-three to five minutes; processors with fewer cores take longer. If the build stops half-way, open the file again: it goes on from there.
 
 ## What the installer does
 
