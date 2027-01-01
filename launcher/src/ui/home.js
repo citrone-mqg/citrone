@@ -79,7 +79,9 @@ function bigSlice(mood, percent) {
   }
   const rr = 459, ring = `M${c} ${c + rr}A${rr} ${rr} 0 0 1 ${c} ${c - rr}A${rr} ${rr} 0 0 1 ${c} ${c + rr}`;
   const words = Array(4).fill(MOTTO).join('   \u25CF   ') + '   \u25CF   ';
-  const svg = `<svg viewBox="0 0 1000 1000" aria-hidden="true"><defs><path id="rind-line" d="${ring}"/></defs>`
+  const svg = `<svg viewBox="0 0 1000 1000" aria-hidden="true"><defs><path id="rind-line" d="${ring}"/>`
+    + `<linearGradient id="peel-shade" x1="0" y1="0" x2="0" y2="1"><stop class="p0" offset="0"/><stop class="p1" offset="1"/></linearGradient>`
+    + `<linearGradient id="pulp-shade" x1="0" y1="0" x2="1" y2="1"><stop class="f0" offset="0"/><stop class="f1" offset="1"/></linearGradient></defs>`
     + `<circle class="zest" cx="500" cy="500" r="499"/><circle class="peel" cx="500" cy="500" r="488"/><circle class="pith" cx="500" cy="500" r="440"/>`
     + `<text class="motto"><textPath href="#rind-line" startOffset="0" textLength="${(2 * Math.PI * rr - 4).toFixed(0)}" lengthAdjust="spacing">${words}</textPath></text>`
     + `${segs}<circle class="core" cx="500" cy="500" r="190"/></svg>`;
@@ -490,9 +492,8 @@ function matchBody() {
 }
 
 // ---------------------------------------------------------------------------------------------
-// What every page has: the logo and Report a problem in the side bar, what a game under way changes.
+// What every page has: Report a problem in the side bar, what a game under way changes.
 ICONS.flag = '<path d="M5 21V4M5 4c4-2.500 8 2.500 13 0v10c-5 2.500-9-2.500-13 0"/>';
-function navLogo() { return h('button', { class: 'navlogo', id: 'nav-logo', tabindex: '-1', 'aria-hidden': 'true', onclick: () => go('home') }, logo(46)); }
 function problemButton() { return h('button', { class: 'nav', id: 'nav-problem', title: 'Report a problem', onclick: problem }, icon('flag'), 'Problem'); }
 
 function runBanner() {

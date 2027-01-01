@@ -397,7 +397,7 @@ Get-FileHash "$HOME\Downloads\Install-Citrone.cmd"
 
 (The line for PowerShell puts the file in `$env:TEMP`, not in `$HOME\Downloads`.)
 
-VirusTotal's report on this very file, 2026-12-31: [0 detections out of 59 engines](https://www.virustotal.com/gui/file/39116f40129fd88adcb3f78a73cc7cbf4861b8cd8ac6abc2abb390307ced2643).
+VirusTotal's report on this very file, 2027-01-01: [0 detections out of 59 engines](https://www.virustotal.com/gui/file/39116f40129fd88adcb3f78a73cc7cbf4861b8cd8ac6abc2abb390307ced2643).
 
 **Check the source.** Everything that is built is in this repository. The commit your copy was built
 from is in the launcher's **Update** page and on the first lines of the log.

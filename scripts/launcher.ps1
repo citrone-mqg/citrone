@@ -2831,6 +2831,8 @@ function Get-UpdateFacts([string]$Built) {
     if ($LASTEXITCODE -ne 0) { $f.state = 'offline'; $f.text = "Could not download the list of changes from $updateSource."; return $f }
     $null = Invoke-Git merge-base --is-ancestor $f.head FETCH_HEAD
     $forward = $LASTEXITCODE -eq 0
+    # Only words changed since this one was built (the page of the repository, its guides): nothing to build, so no update.
+    if ($forward -and (Test-OnlyWords $Built FETCH_HEAD)) { $f.state = 'current'; $f.text = 'Up to date: this is the newest version.'; return $f }
     if ($f.latest -eq $f.head) {
         # The source is already the newest; this window was built from an older one.
         $f.state = 'rebuild'
@@ -2855,6 +2857,14 @@ function Get-UpdateFacts([string]$Built) {
     if ($f.dirty -and $f.state -in @('available', 'rebuild')) { $f.text += ' This folder has files changed by hand: Update refuses until they are put back (git status lists them).' }
     $f.canUpdate = $f.state -in @('available', 'rebuild') -and -not $f.dirty -and -not $f.running -and -not @($f.needs | Where-Object { -not $_.ok }).Count
     $f
+}
+
+# Whether nothing between two commits is built into the programs or run by them: guides, the repository's page and its
+# pictures, the installer. $false when git does not tell.
+function Test-OnlyWords([string]$From, [string]$To) {
+    $changed = @(Invoke-Git diff --name-only --no-renames $From $To | Where-Object { $_ })
+    if ($LASTEXITCODE -ne 0) { return $false }
+    -not @($changed | Where-Object { $_ -notmatch '^(docs/.+\.(md|txt|svg|png|gif)$|\.github/|[^/]+\.md$|LICENSE$|Install-Citrone\.cmd$)' }).Count
 }
 
 # Whether the shaders made so far serve the commit $To too: $true when nothing between the two touches how

@@ -397,7 +397,8 @@ mod tests {
     fn a_signal_while_watching_is_handed_over_in_memory() {
         let (event, slot) = auto_event();
         let raw = event as usize;
-        let waiter = std::thread::spawn(move || watched_wait(known(raw as HANDLE).unwrap(), INFINITE, MAX_US, host_wait(raw as HANDLE)));
+        // (A window of seconds, not of MAX_US: on a busy PC this thread could miss a short one and look for it for ever.)
+        let waiter = std::thread::spawn(move || watched_wait(known(raw as HANDLE).unwrap(), INFINITE, 30_000_000, host_wait(raw as HANDLE)));
         while slot.word.load(Ordering::Acquire) != WATCHING {
             spin_loop();
         }

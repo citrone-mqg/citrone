@@ -91,7 +91,7 @@ const WM_TRAY: u32 = WM_APP + 5;
 /// `powershell.exe` with no console window (the start's output goes to its log).
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 /// The page's background (`--ground`, hle-core's palette.rs), also the window's until the page is there.
-const BACKGROUND: (u8, u8, u8) = (0x14, 0x17, 0x1A);
+const BACKGROUND: (u8, u8, u8) = (0x15, 0x10, 0x1C);
 /// The window's client size at 100 %, and the least it can be made.
 const SIZE: (i32, i32) = (1040, 680);
 const LEAST: (i32, i32) = (900, 600);

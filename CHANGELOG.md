@@ -3,6 +3,13 @@
 What is new, in broad lines, newest first. The launcher's Updates shows the versions here that the copy it
 updates has not got yet. Each version is a `## ` line (date and name) with `- ` lines under it.
 
+## 2027-01-01 1.0.4 Blood orange
+
+- **A new look**: deep violet, coral and warm yellow, and a new logo, a blood orange that drinks itself through a straw. It is on the launcher, the icons, the game's window, the F9 panel, the F10 menu and the wait for the shaders, all from one list of colours.
+- The logo is no longer in the launcher's side bar: the pages have that room. It stays on Home.
+- **A change of the guides alone is no longer offered as an update.** Before, a copy installed minutes earlier could ask to be updated for a corrected line in the README.
+- Settings, saves, shaders and pipelines already made stay as they are.
+
 ## 2026-12-31 1.0.3 Nothing to install first
 
 - **Neither Git nor Visual Studio is needed any more**, to install Citrone and to update it. The tools for building that a PC does not have are downloaded from their makers into Citrone's own folder: about 460 MB (530 on Windows 10), every file checked, nothing installed in Windows, no administrator rights, no restart. Before, the installer put Git, Rust and several GB of C++ tools in Windows. A PC that has them keeps using them.

@@ -9,39 +9,48 @@
 pub type Rgb = [u8; 3];
 
 /// Behind everything.
-pub const GROUND: Rgb = [0x14, 0x17, 0x1A];
+pub const GROUND: Rgb = [0x15, 0x10, 0x1C];
 /// Below the ground: the side bar, the fields one writes in, the empty part of a bar.
-pub const DEEP: Rgb = [0x0D, 0x10, 0x12];
+pub const DEEP: Rgb = [0x0F, 0x0B, 0x15];
 /// A card or a panel.
-pub const CARD: Rgb = [0x1C, 0x20, 0x24];
+pub const CARD: Rgb = [0x1D, 0x17, 0x26];
 /// On a card: a button, the row under the pointer.
-pub const RAISED: Rgb = [0x27, 0x2D, 0x33];
+pub const RAISED: Rgb = [0x27, 0x20, 0x31];
 /// Between two rows, round a card.
-pub const LINE: Rgb = [0x2E, 0x35, 0x3C];
+pub const LINE: Rgb = [0x35, 0x2A, 0x42];
 /// Round what can be pressed.
-pub const EDGE: Rgb = [0x74, 0x7F, 0x8A];
+pub const EDGE: Rgb = [0x8C, 0x77, 0x98];
 
-pub const TEXT: Rgb = [0xF7, 0xF7, 0xF0];
+pub const TEXT: Rgb = [0xFF, 0xF6, 0xF2];
 /// Longer text.
-pub const SOFT: Rgb = [0xD9, 0xDC, 0xD3];
+pub const SOFT: Rgb = [0xEE, 0xE1, 0xEA];
 /// Labels and notes.
-pub const MUTE: Rgb = [0xA9, 0xAF, 0xA6];
+pub const MUTE: Rgb = [0xC2, 0xB3, 0xC9];
 
-/// Citron yellow.
-pub const ACCENT: Rgb = [0xF3, 0xDF, 0x3F];
-/// The accent under the pointer.
-pub const ACCENT_LIT: Rgb = [0xFF, 0xF0, 0x70];
-/// The accent's shade.
-pub const ZEST: Rgb = [0xE9, 0xB8, 0x0E];
+/// Coral: the blood orange's blush.
+pub const ACCENT: Rgb = [0xF3, 0x6A, 0x78];
+/// The warm end of the accent: under the pointer, and where a filled button's shade goes.
+pub const ACCENT_LIT: Rgb = [0xFF, 0x9B, 0x55];
+/// The peel, lit.
+pub const ZEST: Rgb = [0xFF, 0xB4, 0x58];
 /// Text on the accent.
-pub const ON_ACCENT: Rgb = [0x14, 0x17, 0x1A];
+pub const ON_ACCENT: Rgb = [0x23, 0x09, 0x1A];
 
-/// Done, in order: the leaf.
-pub const OK: Rgb = [0x8C, 0xCB, 0x4A];
+/// Home's ground, from the left to the slice.
+pub const DUSK: Rgb = [0x2A, 0x11, 0x50];
+pub const GRAPE: Rgb = [0x3B, 0x14, 0x6B];
+pub const PLUM: Rgb = [0x7B, 0x20, 0x8F];
+pub const ORCHID: Rgb = [0xC9, 0x34, 0x9B];
+/// The blood orange's pulp, from its light side to its dark one.
+pub const PULP: Rgb = [0xE8, 0x45, 0x5C];
+pub const PULP_DEEP: Rgb = [0xA8, 0x1F, 0x57];
+
+/// Done, in order.
+pub const OK: Rgb = [0x4F, 0xDD, 0xA0];
 /// To look at.
-pub const WARN: Rgb = [0xFF, 0x9A, 0x4A];
+pub const WARN: Rgb = [0xFF, 0xCB, 0x52];
 /// Wrong, or about to be.
-pub const BAD: Rgb = [0xFF, 0x6B, 0x6B];
+pub const BAD: Rgb = [0xFF, 0x52, 0x40];
 /// What was kept from before: the cache, what is being written to the disk.
 pub const ICE: Rgb = [0x6C, 0xC4, 0xE8];
 /// Two more for lists of kinds (the slow groups of a batch, the kinds of video memory).

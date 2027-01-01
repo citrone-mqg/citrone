@@ -8,10 +8,11 @@
 :root{
   /* The colours of crates/hle-core/src/palette.rs, the same names and values (tests/palette.test.mjs
      compares them, and lets no other colour be written anywhere in ui/). */
-  --ground:#14171A;--deep:#0D1012;--card:#1C2024;--raised:#272D33;--line:#2E353C;--edge:#747F8A;
-  --text:#F7F7F0;--soft:#D9DCD3;--mute:#A9AFA6;
-  --accent:#F3DF3F;--accent-lit:#FFF070;--zest:#E9B80E;--on-accent:#14171A;
-  --ok:#8CCB4A;--warn:#FF9A4A;--bad:#FF6B6B;--ice:#6CC4E8;--violet:#B494FF;--mint:#5ED6A0;
+  --ground:#15101C;--deep:#0F0B15;--card:#1D1726;--raised:#272031;--line:#352A42;--edge:#8C7798;
+  --text:#FFF6F2;--soft:#EEE1EA;--mute:#C2B3C9;
+  --accent:#F36A78;--accent-lit:#FF9B55;--zest:#FFB458;--on-accent:#23091A;
+  --dusk:#2A1150;--grape:#3B146B;--plum:#7B208F;--orchid:#C9349B;--pulp:#E8455C;--pulp-deep:#A81F57;
+  --ok:#4FDDA0;--warn:#FFCB52;--bad:#FF5240;--ice:#6CC4E8;--violet:#B494FF;--mint:#5ED6A0;
   --kind-1:#B89A00;--kind-2:#3987E5;--kind-3:#D55181;--kind-4:#4F9A2E;
   /* Laid on a card: the ground and the edge of what is well, to look at, wrong, or chosen. */
   --ok-tint:color-mix(in srgb,var(--ok) 13%,var(--card));--ok-line:color-mix(in srgb,var(--ok) 38%,var(--card));
@@ -1311,8 +1312,7 @@ function renderNav() {
     navCount(p) ? h('span', { class: 'navcount', id: 'nav-count-' + p, title: navCount(p) + ' changed from the default' }, String(navCount(p))) : null);
   const basic = Object.keys(TABS).filter(p => !TABS[p].expert && !TABS[p].away && p !== 'settings');
   const more = Object.keys(TABS).filter(p => TABS[p].expert && (!TABS[p].tester || testerMode || page === p || navCount(p)));
-  nav.replaceChildren(navLogo(),
-    ...basic.map(item),
+  nav.replaceChildren(...basic.map(item),
     ...(expert ? [h('div', { class: 'navsep' }), h('div', { class: 'navhead' }, 'Advanced'), ...more.map(item)] : []),
     // Settings at the foot, over the Advanced switch, with or without it.
     h('div', { class: 'navsep foot' }), problemButton(), item('settings'),

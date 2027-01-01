@@ -24,5 +24,5 @@ is thrown away. They stay in Citrone's folder and are not installed in Windows.
 - **Smart App Control** (some Windows 11 PCs have it on) stops every program that was just built and has no paid signature, so Citrone
   cannot be built while it is on. The installer says so before it starts, and does not touch it.
 - Windows may warn about `Install-Citrone.cmd` when it was downloaded with a browser, because it has no known publisher.
-  Read it before you open it, and compare its SHA-256. VirusTotal's report on it, 2026-12-31:
+  Read it before you open it, and compare its SHA-256. VirusTotal's report on it, 2027-01-01:
   [0 detections out of 59 engines](https://www.virustotal.com/gui/file/39116f40129fd88adcb3f78a73cc7cbf4861b8cd8ac6abc2abb390307ced2643).
