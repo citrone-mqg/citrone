@@ -37,6 +37,7 @@ if not exist "%DEST%\.git" for /f "delims=" %%x in ('dir /b /a "%DEST%" 2^>nul')
 
 rem  --- 1. What is missing, what will happen, and the question.
 call :look
+if defined LACKS if not "%DEST:;=%"=="%DEST%" goto semicolon
 echo.
 echo   Citrone will be built on this PC from its source code.
 echo.
@@ -119,6 +120,7 @@ if not exist "%ENGINE%" goto failed
 
 rem  --- 5. The desktop shortcut, made by the launcher just built, and the launcher.
 start "" /wait /D "%DEST%" "%EXE%" -Shortcut desktop
+if errorlevel 1 echo   The desktop shortcut could not be made: the launcher's Settings can try again.
 echo.
 for %%p in ("%DEST%") do echo   Installed in %%~p
 :open
@@ -176,6 +178,17 @@ echo.
 echo   This folder holds a download that did not finish, or something else that is not Citrone:
 for %%p in ("%DEST%") do echo   %%~p
 echo   Look inside. If it is an unfinished download, delete it and open this file again. If not, choose another folder.
+echo.
+choice /C FN /N /M "  [F] another folder  [N] stop "
+if errorlevel 2 goto stopped
+if not errorlevel 1 goto stopped
+goto folder
+
+:semicolon
+echo.
+echo   This folder has a semicolon in its name, and what building takes cannot be used from there:
+for %%p in ("%DEST%") do echo   %%~p
+echo   Nothing has been changed.
 echo.
 choice /C FN /N /M "  [F] another folder  [N] stop "
 if errorlevel 2 goto stopped

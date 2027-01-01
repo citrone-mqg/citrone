@@ -3,7 +3,7 @@
 <p align="center">
 <a href="https://github.com/citrone-mqg/citrone/releases/latest"><img src="docs/images/badge-version.svg" alt="Latest version"></a>
 <a href="LICENSE"><img src="docs/images/badge-license.svg" alt="License: GPL-3.0-or-later"></a>
-<a href="https://www.virustotal.com/gui/file/39116f40129fd88adcb3f78a73cc7cbf4861b8cd8ac6abc2abb390307ced2643"><img src="docs/images/badge-antivirus.svg" alt="Antivirus: 0 detections out of 59"></a>
+<a href="https://www.virustotal.com/gui/file/504d1d3b8c9e8adc6b8318591f16930bfcc4198b9851b49387d59ed307b48013"><img src="docs/images/badge-antivirus.svg" alt="Antivirus: 0 detections out of 62"></a>
 <a href="#what-the-installer-does"><img src="docs/images/badge-source.svg" alt="Downloads: source only"></a>
 </p>
 
@@ -213,6 +213,7 @@ if not exist "%DEST%\.git" for /f "delims=" %%x in ('dir /b /a "%DEST%" 2^>nul')
 
 rem  --- 1. What is missing, what will happen, and the question.
 call :look
+if defined LACKS if not "%DEST:;=%"=="%DEST%" goto semicolon
 echo.
 echo   Citrone will be built on this PC from its source code.
 echo.
@@ -295,6 +296,7 @@ if not exist "%ENGINE%" goto failed
 
 rem  --- 5. The desktop shortcut, made by the launcher just built, and the launcher.
 start "" /wait /D "%DEST%" "%EXE%" -Shortcut desktop
+if errorlevel 1 echo   The desktop shortcut could not be made: the launcher's Settings can try again.
 echo.
 for %%p in ("%DEST%") do echo   Installed in %%~p
 :open
@@ -358,6 +360,17 @@ if errorlevel 2 goto stopped
 if not errorlevel 1 goto stopped
 goto folder
 
+:semicolon
+echo.
+echo   This folder has a semicolon in its name, and what building takes cannot be used from there:
+for %%p in ("%DEST%") do echo   %%~p
+echo   Nothing has been changed.
+echo.
+choice /C FN /N /M "  [F] another folder  [N] stop "
+if errorlevel 2 goto stopped
+if not errorlevel 1 goto stopped
+goto folder
+
 :noroom
 echo.
 echo   Too little room on that drive: Citrone and what it is built with take about %ROOM% GB. Make some room, or open
@@ -388,7 +401,7 @@ exit /b 1
 **Check the file you downloaded.** Its SHA-256 has to be this one:
 
 ```text
-  SHA-256  39116f40129fd88adcb3f78a73cc7cbf4861b8cd8ac6abc2abb390307ced2643
+  SHA-256  504d1d3b8c9e8adc6b8318591f16930bfcc4198b9851b49387d59ed307b48013
 ```
 
 ```powershell
@@ -397,7 +410,7 @@ Get-FileHash "$HOME\Downloads\Install-Citrone.cmd"
 
 (The line for PowerShell puts the file in `$env:TEMP`, not in `$HOME\Downloads`.)
 
-VirusTotal's report on this very file, 2027-01-01: [0 detections out of 59 engines](https://www.virustotal.com/gui/file/39116f40129fd88adcb3f78a73cc7cbf4861b8cd8ac6abc2abb390307ced2643).
+VirusTotal's report on this very file, 2027-01-01: [0 detections out of 62 engines](https://www.virustotal.com/gui/file/504d1d3b8c9e8adc6b8318591f16930bfcc4198b9851b49387d59ed307b48013).
 
 **Check the source.** Everything that is built is in this repository. The commit your copy was built
 from is in the launcher's **Update** page and on the first lines of the log.
@@ -433,6 +446,7 @@ The first line gets the build tools into that folder, the second builds. A copy 
 | Visual C++ runtime | aka.ms | digital signature; Windows asks before it installs |
 | AMD's FSR files | AMD's FidelityFX SDK on GitHub (GPUOpen) | SHA-256 and AMD's digital signature |
 | NVIDIA's DLSS, NVIDIA cards only | NVIDIA's DLSS SDK on GitHub | SHA-256 and NVIDIA's digital signature |
+| Apex's frame generation (beta, optional, not part of Citrone) | Apex Compute's own page on GitHub | SHA-256 and Apex's digital signature |
 
 **What it changes on the PC.** Its folder, the desktop shortcut, its line in Windows' installed apps (so that Windows can
 uninstall it), and `%LOCALAPPDATA%\hle` (settings, caches, logs, saves and their backups). If your PC has Rust already, the

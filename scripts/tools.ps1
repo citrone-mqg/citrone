@@ -350,6 +350,8 @@ function Use-BuildTools($Here = (Get-ToolsHere)) {
         $env:INCLUDE = "$vc\include;$kit\Include\$toolsKit\ucrt;$kit\Include\$toolsKit\um;$kit\Include\$toolsKit\shared"
         $env:LIB = "$vc\lib\x64;$kit\Lib\$toolsKit\ucrt\x64;$kit\Lib\$toolsKit\um\x64"
         $env:DXC = "$kit\bin\$toolsKit\x64\dxc.exe"
+        # The maker's libraries come without their debug files: one warning each, of no use to who installs.
+        if ("$env:LINK" -notmatch '/ignore:4099') { $env:LINK = "$env:LINK /ignore:4099".Trim() }
     }
     if ($here.rust.from) { & $first "$($here.rust.at)\bin" }
     if ($here.rust.from -eq 'own') {

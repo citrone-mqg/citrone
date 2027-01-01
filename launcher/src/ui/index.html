@@ -414,7 +414,7 @@ const ENGINE = /*ENGINE*/null;
 // setting not listed is basic. Then the cards it is for: amd, rdna1, nvidia, rtx, rt (ray tracing),
 // nort (none). After |, the Graphics group a game setting moved to from the Lab.
 const LEVELS = {
-  'opt:Stretch': 'a', 'opt:NoTearing': 'a', 'opt:HdrMaxNits': 'a', 'opt:HdrPaperWhite': 'a', 'opt:Fsr': 'q', 'opt:Dlss': 'u rtx',
+  'opt:Stretch': 'a', 'opt:NoTearing': 'a', 'opt:HdrMaxNits': 'a', 'opt:HdrPaperWhite': 'a', 'opt:Fsr': 'q', 'opt:Dlss': 'u rtx', 'opt:Anr': 'a', 'opt:#anr': 'a',
   'opt:FsrVersion': 'a amd', 'opt:Sharpening': 'a', 'opt:AntiLag': 'a amd', 'opt:Console': 'q', 'opt:TextureDetail': 'q', 'opt:pic:crowd_density': 'q',
   'opt:pic:traffic_density': 'q', 'opt:pic:taa': 'a', 'opt:pic:scaling_mode': 'a', 'opt:pic:sync_interval': 'x', 'opt:Mods': 'a',
   'opt:NoRayTracing': 'u nort', 'opt:#nvheap': 'u nvidia', 'opt:Preset': 'f', 'opt:Cores': 'u', 'opt:EmptyLists': 'f', 'opt:StreamBudget': 'u',
@@ -785,6 +785,7 @@ let ffxGet = null;        // Get AMD's DLLs: { busy, text, level }
 let ffxFromStart = false;
 let dlssGet = null;       // Get NVIDIA's DLSS (an NVIDIA card only): { busy, text, level }
 let dlssFromStart = false;
+let anrGet = null;        // Get Apex's frame generation, or its files taken away: { busy, text, level }
 let dlssOffered = false;  // Play has offered NVIDIA's DLSS once in this window
 let shortcutSay = null;   // { text, level }
 let nvHeap = null;        // the last `nvHeap`: NVIDIA's shader memory for hle.exe { nvidia, mb, want, enough, error }
@@ -831,7 +832,7 @@ const TABS = {
   home: { title: 'Home', icon: 'home' },
   graphics: { title: 'Graphics', icon: 'graphics', reset: true, desc: 'Screen, upscaling, frame rate and picture quality.',
     groups: [['Display', ['Output', 'Window', 'Hdr', 'HudScale', 'HudPlacement', 'Stretch', 'NoTearing', 'HdrMaxNits', 'HdrPaperWhite']],
-      ['Frame rate', ['FrameRate', 'FrameGen', 'AntiLag']],
+      ['Frame rate', ['FrameRate', 'FrameGen', 'Anr', '#anr', 'AntiLag']],
       ['Picture', ['Exposure', '#pic:motion_blur', 'Counter']],
       ['Quality', ['Fsr', '#render', 'Console', 'TextureDetail', '#pic:crowd_density', '#pic:traffic_density', '#distance']],
       ['Upscaling', ['Dlss', 'FsrVersion', 'Sharpening', '#ffx', '#dlss', '#pic:taa', '#pic:scaling_mode', '#pic:sync_interval']]] },
@@ -865,7 +866,7 @@ function tabOf(p) {
 
 const NAMES = {
   Console: 'World detail', Output: 'Resolution', Window: 'Display mode', FrameRate: 'Max frame rate', Hdr: 'HDR',
-  Counter: 'Performance overlay', Fsr: 'Upscaling (AMD FSR)', Dlss: 'NVIDIA DLSS', FrameGen: 'Frame generation', AntiLag: 'AMD Anti-Lag 2',
+  Counter: 'Performance overlay', Fsr: 'Upscaling (AMD FSR)', Dlss: 'NVIDIA DLSS', FrameGen: 'Frame generation', Anr: 'Apex frame generation', AntiLag: 'AMD Anti-Lag 2',
   SkipMovies: 'Intro videos', Controls: 'Controls', Prompts: 'Button icons', Language: 'F10 menu language', GameLanguage: 'Game language',
   Mods: 'Mods', WarmPreset: 'Shader preparation', PipelineThreads: 'Preparation threads', StreamBudget: 'Streaming memory',
   Build: 'Engine build', Preset: 'Auto-tune for this PC', Cores: 'Processor cores', EmptyLists: 'Skip empty GPU work', FrameTimes: 'Frame time log',
@@ -2102,6 +2103,7 @@ function jobWhy() {
   const said = t => tr(t || '…');
   if (ffxGet && ffxGet.busy) return L("Getting AMD's DLLs: ", 'Scarico le DLL di AMD: ') + said(ffxGet.text);
   if (dlssGet && dlssGet.busy) return L("Getting NVIDIA's DLSS: ", 'Scarico il DLSS di NVIDIA: ') + said(dlssGet.text);
+  if (anrGet && anrGet.busy) return L("Apex's frame generation: ", 'Frame generation di Apex: ') + said(anrGet.text);
   if (anyGetting()) return L('Getting: ', 'Scarico: ') + said(Object.values(got).find(g => g && g.busy).text);
   if (emptying) return 'Emptying the caches…';
   return '';
@@ -2681,6 +2683,7 @@ function matches(k, q) {
   if (k === '#play') text = 'start line play.ps1 command all settings list';
   if (k === '#plan') text = 'pipelines in the cache count plan library made at the menu';
   if (k === '#ffx') text = "get amd's dlls fidelityfx fsr frame generation download";
+  if (k === '#anr') text = "get apex's frame generation anr neural rendering download";
   if (k === '#dlss') text = "get nvidia's dlss nvngx_dlss download upscaling geforce rtx";
   if (k === '#shortcut' || k === '#shortcuts') text = 'desktop start menu shortcut shortcuts lnk collegamento collegamenti menu start';
   if (k === '#effects') text = 'motion effects animations animazioni effetti light slow pc';
@@ -2972,6 +2975,21 @@ function factRow(k) {
       h('button', { class: 'ghost', id: 'get-dlss', disabled: busy || !!run || !facts, onclick: () => getDlss(false) },
         busy ? (d.kept ? 'Checking it…' : 'Getting it…') : d.kept ? 'Check it again' : "Get NVIDIA's DLSS"));
   }
+  if (k === '#anr') {
+    const busy = !!(anrGet && anrGet.busy), a = (facts && facts.anr) || {}, not = a.card === false;
+    const have = anrGet ? anrGet : not ? { text: 'Not for this card: a GeForce GTX 16 or RTX, a Radeon RX 5000 or newer (integrated ones too), or an Intel Arc or Core Ultra.', level: 'warn' }
+      : a.path ? { text: L(`Already on this PC: ${a.path}` + (a.used ? '' : ' (not used with these choices)'), `Già su questo PC: ${a.path}` + (a.used ? '' : ' (non usata con queste scelte)')), level: 'ok' } : null;
+    return h('div', { class: 'row' },
+      h('div', { class: 'what' }, h('div', { class: 'name' }, "Get Apex's frame generation"),
+        h('div', { class: 'note' }, L(`By Apex Compute, not part of Citrone. From Apex's own page on GitHub (v${a.version || '?'}, about ${a.mb || '?'} MB) to ${a.home || 'this PC'}: checked against the bytes Apex published and Apex's signature, kept only if right. It is a beta, and Apex has published no licence for it yet. It asks first.`,
+          `È di Apex Compute, non fa parte di Citrone. Dalla pagina di Apex su GitHub (v${a.version || '?'}, circa ${a.mb || '?'} MB) a ${a.home || 'questo PC'}: viene controllata con i byte pubblicati da Apex e con la sua firma, e resta solo se è giusta. È una beta, e Apex non ne ha ancora pubblicato la licenza. Prima chiede.`)),
+        say(have)),
+      h('div', { class: 'btnrow' },
+        h('button', { class: 'ghost small', id: 'anr-page', title: a.page || null, onclick: () => post('anrPage') }, "Apex's page"),
+        a.kept ? h('button', { class: 'ghost small', id: 'anr-remove', disabled: busy || !!run, onclick: removeAnr }, 'Remove it') : null,
+        h('button', { class: 'ghost', id: 'get-anr', disabled: busy || !!run || !facts || not, onclick: getAnr },
+          busy ? 'One moment…' : a.kept ? 'Check it again' : "Get it from Apex")));
+  }
   if (k === '#zoom') {
     return h('div', { class: 'row' },
       h('div', { class: 'what' }, h('div', { class: 'name' }, 'Text size'),
@@ -2995,7 +3013,7 @@ function factRow(k) {
     return h('div', { class: 'row' },
       h('div', { class: 'what' }, h('div', { class: 'name' }, 'What goes out'),
         h('div', { class: 'note' }, "No account, and nothing about you or this PC is sent. The launcher only reads the project's public page on GitHub to see the newest version, "
-          + "and downloads only when you say so: an update, AMD's or NVIDIA's files. The log pack stays on your Desktop until you send it yourself.")));
+          + "and downloads only when you say so: an update, AMD's, NVIDIA's or Apex's files. The log pack stays on your Desktop until you send it yourself.")));
   }
   if (k === '#files') {
     const b = (what, label) => h('button', { class: 'ghost small', id: 'open-' + what, onclick: () => post('open\n' + what) }, icon('files', 'width:14px;height:14px'), ' ', label);
@@ -3965,6 +3983,30 @@ function getDlss(fromStart) {
     + 'se è giusto. Vale la licenza di NVIDIA: solo per schede NVIDIA.'), "Get NVIDIA's DLSS", 'Not now', begin);
 }
 
+// Get Apex's frame generation (launcher.ps1 -GetAnr): the player's own download, from Apex's page; always asked first.
+function getAnr() {
+  if (anrGet && anrGet.busy) return;
+  const a = (facts && facts.anr) || {};
+  if (a.kept) {
+    ask(L(`Apex's frame generation is already in ${a.home}. Check it again against the bytes Apex published and Apex's signature? `
+      + `Nothing is downloaded while it is right; only if it is not is it got again from Apex (about ${a.mb} MB).`,
+    `La frame generation di Apex è già in ${a.home}. Ricontrollarla con i byte pubblicati da Apex e con la sua firma? `
+      + `Se è giusta non si scarica niente; solo se non lo è viene ripresa da Apex (circa ${a.mb} MB).`), 'Check it again', 'Not now', () => post('anr'));
+    return;
+  }
+  ask(L(`Get Apex Neural Rendering v${a.version || '?'} from Apex Compute's own page on GitHub, about ${a.mb || '?'} MB, to ${a.home || 'this PC'}? `
+    + 'It is Apex\'s program, not ours: Citrone does not include it or hand it out, and only works with it. It is a beta, Apex has published no licence for it yet, '
+    + "and it has not been tried in play with this game: it may look wrong or close the game. Turn it off here if it does.",
+  `Scaricare Apex Neural Rendering v${a.version || '?'} dalla pagina di Apex Compute su GitHub, circa ${a.mb || '?'} MB, in ${a.home || 'questo PC'}? `
+    + 'È un programma di Apex, non nostro: Citrone non lo contiene e non lo distribuisce, ci funziona soltanto. È una beta, Apex non ne ha ancora pubblicato la licenza, '
+    + 'e non è stato provato in partita con questo gioco: l\'immagine può essere sbagliata o il gioco può chiudersi. Se succede, spegnilo qui.'),
+  'Get it from Apex', 'Not now', () => post('anr'));
+}
+function removeAnr() {
+  if (anrGet && anrGet.busy) return;
+  ask("Take Apex's files away from this PC? They can be got again from Apex.", 'Remove it', 'Not now', () => post('anrRemove'));
+}
+
 // Get AMD's DLLs (launcher.ps1 -GetFidelityFX): asked first, unless Start just offered it.
 function getFfx(fromStart) {
   if (ffxGet && ffxGet.busy) return;
@@ -4519,6 +4561,20 @@ function onMessage(m) {
         facts.dlss.path = facts.dlss.home;
         facts.dlss.used = S.Dlss !== 'off' && S.Fsr !== 'off' && S.FrameGen === 'off';
       }
+      askFacts();
+      render();
+      break;
+    }
+    case 'anrStarted':
+      anrGet = { busy: true, text: 'One moment…', level: '' };
+      render();
+      break;
+    case 'anrStep':
+      if (anrGet && anrGet.busy) { anrGet.text = m.text || anrGet.text; render(); }
+      break;
+    case 'anrDone': {
+      const lines = Array.isArray(m.lines) ? m.lines : [];
+      anrGet = { busy: false, text: lines.length ? tr(lines[lines.length - 1]) : endedText(m.code), level: m.code === 0 ? 'ok' : 'bad' };
       askFacts();
       render();
       break;

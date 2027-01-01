@@ -166,12 +166,13 @@ impl Opt {
 /// (2026-12-10, run 7: DittoSR with no folder and DLSS on an AMD card, 1.5 s each), so the F10
 /// menu does not show it and a saved value of it goes back to the default ([`drop_hidden`]).
 fn hidden_choice(target: Target, value: f64, missing: impl Fn(u32) -> bool) -> bool {
-    use hle_gpu::dlss::{DITTO, DLSS, FSR};
+    use hle_gpu::dlss::{ANR, DITTO, DLSS, FSR};
     let upscaler = match (target, value as u32) {
         (Target::Upscaler, v @ (DLSS | FSR | DITTO)) => v,
         (Target::FrameGenerator, 1) => DLSS,
         (Target::FrameGenerator, 2) => FSR,
         (Target::FrameGenerator, 4) => DITTO,
+        (Target::FrameGenerator, 5) => ANR,
         _ => return false,
     };
     missing(upscaler)
@@ -881,8 +882,8 @@ mod hidden_tests {
         assert!(run7.iter().all(|t| !t.eq_ignore_ascii_case("dlss") && !t.eq_ignore_ascii_case("dittosr")), "{run7:?}");
         assert!(run7.iter().any(|t| t.eq_ignore_ascii_case("fsr")), "{run7:?}");
         assert!(run7.iter().any(|t| t.eq_ignore_ascii_case("off")), "{run7:?}");
-        assert_eq!(shown("frame_generator", &[]), ["dlss", "fsr", "mvfg", "ditto"]);
-        assert_eq!(shown("frame_generator", &[DLSS, DITTO]), ["fsr", "mvfg"]);
+        assert_eq!(shown("frame_generator", &[]), ["dlss", "fsr", "mvfg", "ditto", "anr"]);
+        assert_eq!(shown("frame_generator", &[DLSS, DITTO, hle_gpu::dlss::ANR]), ["fsr", "mvfg"]);
         // No other option hides anything.
         for def in SETTINGS.iter().filter(|s| !matches!(s.key, "upscaler" | "frame_generator")) {
             assert!(def.choices.iter().all(|c| !hidden_choice(def.target, c.value, |_| true)), "{}", def.key);

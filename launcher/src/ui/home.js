@@ -193,7 +193,7 @@ function startState(now) {
   if (startPending) return off(tr('Starting'));
   if (now.id === 'missing') return { word: tr('Find the game'), click: () => post('pick\nExe\n' + (S.Exe || (facts.exe && facts.exe.path) || '')), icon: 'search' };
   if (now.id === 'elsewhere') return off(tr('Already open'));
-  if (ffxGet && ffxGet.busy || dlssGet && dlssGet.busy || anyGetting()) return off(tr('Downloading'));
+  if (ffxGet && ffxGet.busy || dlssGet && dlssGet.busy || anrGet && anrGet.busy || anyGetting()) return off(tr('Downloading'));
   if (facts && !facts.built && S.Build !== 'diag') return { word: tr(init.readyMade ? 'Repair' : 'Build it'), click: buildEngine, icon: 'engine' };
   // Without this one the engine cannot start at all: got first, Play after.
   if (row('vcruntime')) return { word: tr('Download'), sub: tr('What the game needs to start'), click: () => getThing('vcruntime'), icon: 'update' };
@@ -558,6 +558,7 @@ function jobList() {
   }
   if (ffxGet && ffxGet.busy) add('ffx', tr('AMD FSR files'), null, ffxGet.text);
   if (dlssGet && dlssGet.busy) add('dlss', 'NVIDIA DLSS', null, dlssGet.text);
+  if (anrGet && anrGet.busy) add('anr', tr("Apex's frame generation"), null, anrGet.text);
   for (const [k, g] of Object.entries(got)) if (g && g.busy) add('get', k === 'agility' ? 'Agility SDK' : tr('Visual C++ runtime'), null, g.text);
   if (emptying) add('caches', tr('Emptying the caches'), null, '');
   if (logPack && logPack.busy) add('logPack', tr('Packing the logs'), null, '');

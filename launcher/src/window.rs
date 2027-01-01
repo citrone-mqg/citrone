@@ -141,7 +141,7 @@ static STARTING: AtomicBool = AtomicBool::new(false);
 /// The saves are being copied, put back or moved.
 static SAVING: AtomicBool = AtomicBool::new(false);
 /// What runs once at a time, and keeps Start back while it runs.
-static BUSY: Mutex<Busy> = Mutex::new(Busy { ffx: false, dlss: false, getting: false, pagefile: false, emptying: false, updating: false });
+static BUSY: Mutex<Busy> = Mutex::new(Busy { ffx: false, dlss: false, anr: false, getting: false, pagefile: false, emptying: false, updating: false });
 /// The cache folder as `-Caches` last said it (Open the folder).
 static CACHE_DIR: Mutex<Option<PathBuf>> = Mutex::new(None);
 /// What waits for `WM_LATER`.
@@ -169,6 +169,8 @@ struct Busy {
     ffx: bool,
     /// Get NVIDIA's DLSS (an NVIDIA card only).
     dlss: bool,
+    /// Get Apex's frame generation, or its files being taken away.
+    anr: bool,
     getting: bool,
     pagefile: bool,
     emptying: bool,
@@ -479,7 +481,13 @@ pub(crate) fn run(args: Args, paths: Paths) -> i32 {
         && let Some(repo) = self::paths().repo.clone()
         && removable(&repo)
     {
+        // Another version than the one that opened last, such as just after an update: its icon may be another too, and
+        // Windows goes on showing the one it kept until it is told.
+        let other = crate::pc::installed_version(UNINSTALL_PATH).is_none_or(|v| v != copy_version(&repo));
         let _ = register_installed(&repo);
+        if other {
+            icons_again();
+        }
     }
     if shot.is_none() && another_is_open(true) {
         return 0;
@@ -1184,6 +1192,9 @@ fn on_message(text: &str) {
         }
         "ffx" => get_ffx(),
         "dlss" => get_dlss(),
+        "anr" => get_anr(),
+        "anrRemove" => get_kit("-RemoveAnr", "anr", "anr", |b| &mut b.anr, "Not while the game runs: it may hold the DLL open."),
+        "anrPage" => open_anr_page(),
         "get" => get_thing(rest.trim()),
         "pagefile" => set_pagefile(rest),
         "list" => list_settings(),
@@ -1889,6 +1900,8 @@ pub(crate) const GAME_BAR_KEY: &str = r"Software\Microsoft\GameBar";
 
 /// The entry's key, under HKEY_CURRENT_USER.
 const UNINSTALL_KEY: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Citrone");
+/// The same key, for what reads it.
+const UNINSTALL_PATH: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Citrone";
 
 /// A ready-made copy (what the setup installs): its release.json and launcher, and no Git. A source
 /// folder (a clone, a worktree) is never one, so it is never removed.
@@ -2871,6 +2884,22 @@ fn get_dlss() {
     get_kit("-GetDlss", "dlss", "dlss", |b| &mut b.dlss, "Not while the game runs: it may hold the DLL open.");
 }
 
+/// Get Apex's frame generation (`launcher.ps1 -GetAnr`, after the page asked): Apex Neural Rendering's SDK, from
+/// Apex's own release to this PC, its steps as `anrStarted`, `anrStep`, `anrDone`. Citrone holds and hands out none of it.
+fn get_anr() {
+    let (vendor, name) = (crate::sysinfo::card().0, crate::sysinfo::card_name());
+    if crate::sysinfo::apex_card(vendor, &name) == Some(false) {
+        return send(error("Apex's frame generation is not made for this PC's card."));
+    }
+    get_kit("-GetAnr", "anr", "anr", |b| &mut b.anr, "Not while the game runs: it may hold the DLL open.");
+}
+
+/// Apex's own page, in the browser: what it is, its terms and its releases.
+fn open_anr_page() {
+    // SAFETY: a fixed address of text that lives for the program.
+    unsafe { ShellExecuteW(None, w!("open"), w!("https://github.com/apex-compute/ANR"), PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL) };
+}
+
 /// One of the downloads of `launcher.ps1` (`switch`): run once at a time (`flag` of [`BUSY`]), each
 /// step it says sent to the page as `<kind>Step` as it comes, then `<kind>Done` with how it ended.
 fn get_kit(switch: &str, kind: &'static str, temp: &str, flag: fn(&mut Busy) -> &mut bool, running: &str) {
@@ -2896,7 +2925,11 @@ fn get_kit(switch: &str, kind: &'static str, temp: &str, flag: fn(&mut Busy) -> 
         }
     };
     send(format!(r#"{{"kind":"{kind}Started"}}"#));
-    let name = if kind == "ffx" { "AMD FSR files" } else { "NVIDIA DLSS" };
+    let name = match kind {
+        "ffx" => "AMD FSR files",
+        "anr" => "Apex's frame generation",
+        _ => "NVIDIA DLSS",
+    };
     thread::spawn(move || {
         let (code, lines) = follow_steps(child, kind, name, &steps, |line| {
             send(format!(r#"{{"kind":"{kind}Step","text":{}}}"#, json_str(line)));
@@ -3014,7 +3047,7 @@ pub(crate) fn pagefile_busy() -> bool {
 /// Something is being downloaded into this copy's folder.
 pub(crate) fn getting() -> bool {
     let b = lock(&BUSY);
-    b.ffx || b.dlss || b.getting
+    b.ffx || b.dlss || b.anr || b.getting
 }
 
 /// The caches are being emptied, or an update runs: not the time to move files about.
@@ -3122,7 +3155,7 @@ pub(crate) fn update_now(engine_only: bool, back: bool) {
     let Some(repo) = p.repo.clone() else { return send(no_script()) };
     {
         let mut b = lock(&BUSY);
-        if b.updating || b.ffx || b.dlss || b.pagefile || b.emptying {
+        if b.updating || b.ffx || b.dlss || b.anr || b.pagefile || b.emptying {
             return send(error("Something else is running in this window: Update when it ends."));
         }
         b.updating = true;
@@ -3324,6 +3357,9 @@ fn start_now(preload: bool) {
         }
         if b.dlss {
             return send(error("NVIDIA's DLSS is being got: Start when that ends."));
+        }
+        if b.anr {
+            return send(error("Apex's frame generation is being got: Start when that ends."));
         }
         if b.emptying {
             return send(error("The caches are being emptied: Start in a moment."));
@@ -4255,6 +4291,12 @@ fn set_link_icon(link: &IShellLinkW) -> Result<()> {
     unsafe { link.SetIconLocation(PCWSTR(icon.as_ptr()), 0) }
 }
 
+/// Explorer keeps the icons it showed (desktop, Start, taskbar): told that they changed, it reads them again.
+fn icons_again() {
+    // SAFETY: a plain notification, no items.
+    unsafe { SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, None, None) };
+}
+
 /// The desktop shortcut's icon set again, without touching where it points.
 fn shortcut_icon_again(lnk: &Path) -> Result<()> {
     let name = HSTRING::from(lnk);
@@ -4308,9 +4350,7 @@ fn icon_changed(hwnd: HWND, picked: Option<&Path>) -> String {
     for lnk in [shortcut_in(false), shortcut_in(true)].into_iter().flatten() {
         let _ = shortcut_icon_again(&lnk);
     }
-    // Explorer keeps icons it showed: told that they changed.
-    // SAFETY: a plain notification, no items.
-    unsafe { SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, None, None) };
+    icons_again();
     if let Some(repo) = paths().repo.clone().filter(|r| removable(r)) {
         let _ = register_installed(&repo);
     }

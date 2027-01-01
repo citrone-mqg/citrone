@@ -207,6 +207,12 @@ pub(crate) fn flags(depth_inverted: bool, vectors_jittered: bool, vectors_at_out
     flags
 }
 
+/// What [`flags`] was told of the inputs: the depth inverted, the vectors jittered, the vectors at the output's size.
+pub(crate) fn told(flags: u32) -> (bool, bool, bool) {
+    let on = |flag| flags & flag != 0;
+    (on(DEPTH_INVERTED), on(MOTION_VECTORS_JITTERED), on(MOTION_VECTORS_AT_OUTPUT))
+}
+
 /// The swap chain's colour space is left at DXGI's default, which for a
 /// half-float picture is linear scRGB: the one picture format of ours that
 /// is high dynamic range.

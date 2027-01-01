@@ -188,12 +188,18 @@ pub(crate) fn why_missing(upscaler: u32) -> Option<&'static str> {
     MISSING.get(upscaler.checked_sub(1)? as usize)?.get().map(String::as_str)
 }
 
+/// Not an upscaler: what [`unavailable`] is asked for the frame generator of [`crate::anr`].
+pub const ANR: u32 = 100;
+
 /// Whether `upscaler` ([`DLSS`], [`FSR`] or [`DITTO`]) was found missing at the start of this
 /// run ([`missing`]): asked for, it would leave the title's own and a frame reset for nothing
 /// (2026-12-10, run 7: DittoSR with no folder and DLSS on an AMD card, 1.5 s each). The F10 menu
 /// does not show it, and a saved value of it goes back to the default. Not known yet (before the
 /// start looked): available.
 pub fn unavailable(upscaler: u32) -> bool {
+    if upscaler == ANR {
+        return !crate::anr::named();
+    }
     matches!(upscaler, DLSS | FSR | DITTO) && why_missing(upscaler).is_some()
 }
 

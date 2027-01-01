@@ -520,6 +520,7 @@
     "status.fg_fsr_active": "FSR генерирует {0} кадр. на каждый кадр ({1}x), {2}.",
     "status.fg_most": "Максимум: {0}x.",
     "status.fg_mvfg_active": "MVFG генерирует {0} кадр. на каждый кадр ({1}x).",
+    "status.fg_anr_active": "ANR генерирует {0} кадр. на каждый кадр ({1}x).",
     "status.fg_needs_upscaler": "Требуется включённый апскейлер слоя (DLSS, FSR или DittoSR).",
     "status.fg_next_present": "{0}: применится на следующем кадре.",
     "status.fsr_answers": "FSR активен.",

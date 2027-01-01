@@ -24,7 +24,7 @@ const choicesBare = t => String(t).replace(/\s*\((?=[^()]*(?:automatic|default|p
 
 // ---------------------------------------------------------------------------------------------
 // Every row there is, on every page: { id, page, group, name, draw, changed, ... }
-const CHOICES_NAMES = { '#render': 'What you get', '#distance': 'Detail distance', '#ffx': "Get AMD's DLLs", '#dlss': "Get NVIDIA's DLSS", '#pc': 'This PC', '#nvheap': 'NVIDIA shader memory',
+const CHOICES_NAMES = { '#render': 'What you get', '#distance': 'Detail distance', '#ffx': "Get AMD's DLLs", '#dlss': "Get NVIDIA's DLSS", '#anr': "Get Apex's frame generation", '#pc': 'This PC', '#nvheap': 'NVIDIA shader memory',
   '#plan': 'In the cache', '#logs': 'Logs folder', '#play': 'The start line', '#icon': 'Launcher icon', '#zoom': 'Text size', '#window': 'Window size and place', '#effects': 'Movement',
   '#privacy': 'What goes out', '#logpack': 'Make the log pack', '#files': "Citrone's own files", '#game': 'The game', '#place': 'Citrone', '#shortcuts': 'Desktop shortcut', '#uninstall': 'Uninstall' };
 // Other words people look for, in both languages: a row is found by them too, and says so.
@@ -34,7 +34,7 @@ const CHOICES_WORDS = {
   HdrMaxNits: 'peak|nits|luminance|luminosita', HdrPaperWhite: 'nits|hud|luminosita', FrameRate: 'fps|limit|cap|limite|fotogrammi|frame limiter|unlock|sbloccare|hz|60|120',
   FrameGen: 'fg|afmf|generated|generati|fps|multi frame|fluid|fluido|smooth', AntiLag: 'latency|latenza|input lag|ritardo|delay', Exposure: 'gamma|dark|scuro|bright|luminoso|night|notte',
   Counter: 'fps counter|contatore|overlay|f9|statistics|statistiche|monitor', Fsr: 'fsr|dlss|super resolution|render scale|internal resolution|risoluzione interna|sharpness|quality|performance|native|upscaler',
-  Dlss: 'super resolution|upscaling|rtx|geforce|quality', FsrVersion: 'redstone|fsr4|ghosting|scie', Sharpening: 'sharpness|sharp|nitidezza|blurry|sfocato|cas|rcas',
+  Dlss: 'super resolution|upscaling|rtx|geforce|quality', Anr: 'anr|apex|neural rendering|fg|generated|generati|fps|fluid|fluido|gtx 1660|3060|low end', FsrVersion: 'redstone|fsr4|ghosting|scie', Sharpening: 'sharpness|sharp|nitidezza|blurry|sfocato|cas|rcas',
   Console: 'details|dettagli|quality|qualita|preset|lod|vram|low|high|basso|alto|world', TextureDetail: 'textures|vram|video memory|memoria video|blurry|sfocate|mip', Controls: 'gamepad|pad|joystick|keyboard|tastiera|mouse|controller',
   Prompts: 'glyphs|icone|buttons|tasti|playstation', MouseSens: 'sensitivity|sensibilita|speed|velocita|aim|mira', MouseInvertY: 'inverted|invertito|axis|asse', VehicleCamera: 'driving|guida|auto center|centra|car|visuale',
   KeyboardDriving: 'wasd|guida|car|auto|throttle|brake', DsTriggers: 'dualsense|ps5|grilletti|l2|r2', DsHaptics: 'dualsense|ps5|rumble|vibrazione|haptics', GameLanguage: 'subtitles|sottotitoli|italian|italiano|english|text|testo',
@@ -271,6 +271,15 @@ function choicesTrouble(k) {
       if (f) return f.busy ? f : Object.assign(f, ffx.path || (ffxGet && ffxGet.level === 'bad') ? {} : { text: "It needs AMD's files, and they are not on this PC: as it is, no frames are added." });
       if (choicesFramesCut()) return { level: 'note', text: 'AMD FSR makes 2x at most: it runs as 2x.', acts: [set('frames', 'Use 2x', 'FrameGen', '2x')] };
       return pc.vendor === 0x1002 ? { level: 'note', text: 'Turn AFMF off in AMD Software: the two do not work together.' } : null;
+    }
+    case 'Anr': {
+      const a = (facts && facts.anr) || {};
+      if (S.Anr !== 'on' || !facts) return null;
+      if (a.card === false) return { level: 'warn', text: 'Not for this card: a GeForce GTX 16 or RTX, a Radeon RX 5000 or newer (integrated ones too), or an Intel Arc or Core Ultra.', acts: [set('anr-off', 'Turn it off here', 'Anr', 'off')] };
+      if (anrGet && anrGet.busy) return { busy: true, text: anrGet.text };
+      if (!a.path) return { level: 'warn', text: anrGet && anrGet.level === 'bad' ? anrGet.text : "Apex's files are not on this PC: as it is, it does nothing.", acts: [{ id: 'anr', label: L(`Get it from Apex (${a.mb || '?'} MB)`, `Scaricala da Apex (${a.mb || '?'} MB)`), click: () => getAnr() }] };
+      if (S.FrameGen === 'off') return { level: 'warn', text: 'It needs frame generation on: as it is, no frames are added.', acts: [set('anr-frames', 'Turn frame generation on', 'FrameGen', '2x')] };
+      return { level: 'note', text: 'A beta, not tried in play with this game yet. Best from 30 fps of its own up.' };
     }
     case 'AntiLag': return S.AntiLag === 'on' && S.FrameGen !== 'off' ? { level: 'warn', text: 'It waits while frame generation runs.', acts: [set('framegen', 'Turn frame generation off', 'FrameGen', 'off')] } : null;
     case 'Sharpening': return S.Sharpening !== 'off' && noUpscaling ? { level: 'warn', text: 'It works on an upscaled picture only, and Upscaling is off.', acts: [set('upscaling', 'Turn upscaling on', 'Fsr', 'quality')] } : null;

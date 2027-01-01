@@ -3,6 +3,17 @@
 What is new, in broad lines, newest first. The launcher's Updates shows the versions here that the copy it
 updates has not got yet. Each version is a `## ` line (date and name) with `- ` lines under it.
 
+## 2027-01-01 1.0.5 Apex frames
+
+- **Apex frame generation, a choice of yours, off by default** (launcher, Graphics, Frame rate, with Advanced on). It makes the added frames in place of AMD FSR, for cards without a good generator of their own: GeForce GTX 16 and RTX, Radeon RX 5000 and newer, integrated ones included, Intel Arc and Core Ultra. On other cards the row says why not.
+- It is a beta by Apex Compute and not part of Citrone: nothing of it is in this repository or in its releases. A button gets it from Apex's own page on GitHub (67 MB) after asking you, checks every file and Apex's signature, and takes it away again when you want. Apex has not published its licence yet.
+- It has not been tried in play yet. Where Apex's library refuses a card, DLSS or FSR makes the frames. With the choice off, nothing changes.
+- **The desktop icon follows an update.** Windows could go on showing the old one: the launcher now tells it, the first time it opens after an update.
+- The installer says it when the folder you picked has a semicolon in its name and it cannot build there, and when the desktop shortcut could not be made. The compiler it downloads no longer fills the window with warnings.
+- A choices file kept in Citrone's own folder follows when Settings moves the folder.
+- In F10, the panel's colour once called graphite is called dark violet, as it is.
+- Settings, saves, shaders and pipelines already made stay as they are.
+
 ## 2027-01-01 1.0.4 Blood orange
 
 - **A new look**: deep violet, coral and warm yellow, and a new logo, a blood orange that drinks itself through a straw. It is on the launcher, the icons, the game's window, the F9 panel, the F10 menu and the wait for the shaders, all from one list of colours.

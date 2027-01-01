@@ -767,6 +767,109 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    /// Apex's frame generation: off and not here, a start is what it was. Picked, its folder and its name reach the
+    /// engine (`HLE_ANR_PATH`, `HLE_FRAME_GENERATOR=anr`) only with its files in the launcher's folder and a card it is
+    /// for; another generator named in More wins. What Apex did not publish does not pass the check, and Remove it
+    /// leaves nothing. The file is a stand-in (only its presence is looked at by the start), the card stood in.
+    #[cfg(windows)]
+    #[test]
+    fn apex_makes_the_frames_only_when_picked_and_here() {
+        let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("scripts").join("launcher.ps1");
+        let root = std::env::temp_dir().join(format!("hle-launcher-anr-args-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let local = root.join("local");
+        let home = local.join("hle").join("anr");
+        std::fs::create_dir_all(&local).unwrap();
+        let run = |choices: &str, fits: &str, switch: &str| {
+            let file = root.join("choices.ini");
+            std::fs::write(&file, choices).unwrap();
+            let out = powershell()
+                .arg("-File")
+                .arg(&script)
+                .arg("-Settings")
+                .arg(&file)
+                .arg(switch)
+                .env("LOCALAPPDATA", &local)
+                .env("HLE_LAUNCHER_VENDOR", "0x10de")
+                .env("HLE_LAUNCHER_RTX", "1")
+                .env("HLE_LAUNCHER_APEX", fits)
+                .env_remove("HLE_ANR_PATH")
+                .env_remove("HLE_DLSS_PATH")
+                .output()
+                .expect("powershell.exe");
+            (out.status.code(), String::from_utf8_lossy(&out.stdout).into_owned())
+        };
+        let on = "Fsr=performance\r\nFrameGen=2x\r\nAnr=on\r\n";
+        let (_, line) = run(on, "1", "-PrintArgs");
+        assert!(!line.contains("ANR") && !line.contains("HLE_FRAME_GENERATOR"), "without its files: {line}");
+        let (_, facts) = run(on, "1", "-Facts");
+        assert!(facts.contains(r#""Anr":{"state":"blocked","why":"Its files are not on this PC yet."}"#), "{facts}");
+
+        let bin = home.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::write(bin.join("anr.dll"), b"stand-in").unwrap();
+        let (_, line) = run(on, "1", "-PrintArgs");
+        assert!(line.contains(&format!("HLE_ANR_PATH={}", bin.display())) && line.contains("HLE_FRAME_GENERATOR=anr"), "{line}");
+        let (_, facts) = run(on, "1", "-Facts");
+        // (Where AMD's files are not on the PC the upscaler does not run, and nobody adds frames.)
+        let state = if facts.contains(r#""ffx":{"path":"""#) { "blocked" } else { "on" };
+        assert!(facts.contains(&format!(r#""Anr":{{"state":"{state}""#)) && facts.contains(r#""card":true"#), "{facts}");
+        for (choices, fits, what) in [
+            ("Fsr=performance\r\nFrameGen=2x\r\n", "1", "not picked"),
+            (on, "0", "a card it is not for"),
+            ("Fsr=performance\r\nFrameGen=2x\r\nAnr=on\r\nMore=HLE_FRAME_GENERATOR=mvfg\r\n", "1", "another named"),
+        ] {
+            let (_, line) = run(choices, fits, "-PrintArgs");
+            assert!(!line.contains("HLE_ANR_PATH") && !line.contains("HLE_FRAME_GENERATOR=anr"), "{what}: {line}");
+        }
+
+        let (code, said) = run("", "1", "-CheckAnr");
+        assert_eq!(code, Some(1), "a stand-in passed: {said}");
+        let (code, said) = run("", "1", "-RemoveAnr");
+        if !said.contains("hle.exe is running") {
+            assert_eq!(code, Some(0), "{said}");
+            assert!(!home.exists(), "still there: {said}");
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Apex's real files, where a PC has them (`HLE_TEST_ANR_DIR`, a folder the button filled): they pass the check,
+    /// the button keeps them and downloads nothing, and one byte changed is found.
+    #[cfg(windows)]
+    #[test]
+    fn apex_files_are_checked_one_by_one() {
+        let Some(real) = std::env::var_os("HLE_TEST_ANR_DIR").map(PathBuf::from).filter(|d| d.join("bin").join("anr.dll").is_file()) else {
+            eprintln!("Apex's files are not on this PC: not checked (HLE_TEST_ANR_DIR)");
+            return;
+        };
+        fn copy(from: &Path, to: &Path) {
+            std::fs::create_dir_all(to).unwrap();
+            for e in std::fs::read_dir(from).unwrap().flatten() {
+                if e.path().is_dir() { copy(&e.path(), &to.join(e.file_name())) } else { std::fs::copy(e.path(), to.join(e.file_name())).map(drop).unwrap() }
+            }
+        }
+        let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("scripts").join("launcher.ps1");
+        let local = std::env::temp_dir().join(format!("hle-launcher-anr-real-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&local);
+        let home = local.join("hle").join("anr");
+        copy(&real, &home);
+        let run = |switch: &str| {
+            let out = powershell().arg("-File").arg(&script).arg(switch).env("LOCALAPPDATA", &local).output().expect("powershell.exe");
+            (out.status.code(), String::from_utf8_lossy(&out.stdout).into_owned())
+        };
+        let (code, said) = run("-CheckAnr");
+        assert_eq!(code, Some(0), "{said}");
+        let (code, said) = run("-GetAnr");
+        assert!(code == Some(0) && said.contains("Already here") && said.contains("Nothing downloaded"), "{said}");
+        let table = home.join("bin").join("path_table.json");
+        let mut bytes = std::fs::read(&table).unwrap();
+        bytes[0] ^= 1;
+        std::fs::write(&table, bytes).unwrap();
+        let (code, said) = run("-CheckAnr");
+        assert!(code == Some(1) && said.contains("bin/path_table.json is not the file Apex published"), "{said}");
+        let _ = std::fs::remove_dir_all(&local);
+    }
+
     /// On an NVIDIA card with NVIDIA's DLSS in the launcher's folder, the upscaling goes to DLSS at the
     /// size picked, and its folder reaches the engine (`HLE_DLSS_PATH`); DLSS turned off, frame
     /// generation on, or any other card's maker: AMD FSR, as before, and no DLSS folder. Without the

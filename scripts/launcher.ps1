@@ -40,6 +40,13 @@
 #                            checked first and, right, kept: nothing is downloaded again
 #   -CheckDlss               only checks the files already in %LOCALAPPDATA%\hle\dlss the same way,
 #                            downloading nothing (0 when they are NVIDIA's, else 1)
+#   -GetAnr                  gets Apex Neural Rendering's SDK from Apex's own releases on GitHub into
+#                            %LOCALAPPDATA%\hle\anr, checked against the bytes Apex published and Apex's
+#                            signature, each step said as it happens (the window's Get Apex's frame generation;
+#                            it asks first); the one already there is checked first and, right, kept
+#   -CheckAnr                only checks the files already in %LOCALAPPDATA%\hle\anr the same way,
+#                            downloading nothing (0 when they are Apex's, else 1)
+#   -RemoveAnr               takes %LOCALAPPDATA%\hle\anr away (not while hle.exe runs)
 #   -Spec                   the choices and their words as JSON (hle-launcher.exe carries them:
 #                            launcher\src\ui\spec.json)
 #   -Facts                   what the window shows of this PC and these choices as JSON: what is found
@@ -88,6 +95,9 @@ param(
     [switch]$CheckFidelityFX,
     [switch]$GetDlss,
     [switch]$CheckDlss,
+    [switch]$GetAnr,
+    [switch]$CheckAnr,
+    [switch]$RemoveAnr,
     [string]$Get = '',
     [string]$From = '',
     [long]$Bytes = 0,
@@ -171,6 +181,8 @@ $options = [ordered]@{
     FsrVersion      = @(@('auto', 'Automatic (newest for this card)'), @('4', 'FSR 4'), @('3.1', 'FSR 3.1'))
     # NVIDIA cards only: NVIDIA's DLSS does the upscaling where its file is here (Get NVIDIA's DLSS).
     Dlss            = @(@('auto', 'On with an NVIDIA card'), @('off', 'Off (AMD FSR)'))
+    # Apex Neural Rendering makes the generated frames, once its files are here (Get Apex's frame generation).
+    Anr             = @(@('off', 'Off'), @('on', 'On (beta)'))
     Sharpening      = @(@('off', 'Off'), @('0.25', 'Light'), @('0.5', 'Medium'), @('0.75', 'Strong'), @('1', 'Strongest'))
     TextureDetail   = @(@('full', 'Full'), @('1', 'One level lower'), @('2', 'Two levels lower'))
     Exposure        = @(@('0', 'Normal (0)'), @('-1', 'Darker (-1)'), @('-0.5', 'A little darker (-0.5)'), @('0.5', 'A little brighter (+0.5)'), @('1', 'Brighter (+1)'))
@@ -265,6 +277,7 @@ $help = @{
     HdrMaxNits      = "The brightest the screen shows, told to the game in HDR (HLE_HDR_MAX_NITS). Set it by hand when highlights look flat or clipped."
     HdrPaperWhite   = 'How bright menus and HUD are in HDR (HLE_HDR_PAPER_WHITE).'
     Dlss            = "NVIDIA cards only: NVIDIA's DLSS does the upscaling in place of AMD FSR, at the size Upscaling picks (HLE_UPSCALER=dlss). A sharper, steadier picture than FSR at the same size, so a lower size (Performance) still looks good and gives more fps. It needs NVIDIA's file: Get NVIDIA's DLSS. With frame generation on, AMD FSR stays. Nothing changes on other cards."
+    Anr             = "Apex Neural Rendering makes the added frames in place of AMD FSR (HLE_FRAME_GENERATOR=anr), with Frame generation on. A beta by Apex Compute, not part of Citrone: Get Apex's frame generation gets it from them. For a GeForce GTX 16 or RTX, a Radeon RX 5000 or newer (integrated ones too), or an Intel Arc or Core Ultra. Not tried in play with this game yet."
     FsrVersion      = "Which AMD FSR runs: FSR 4 or FSR 3.1 (HLE_FSR_VERSION). On cards before RDNA 4, FSR 3.1 can show less blocky ghosting in motion. HLE_FSR_VERSION in Windows or More wins over this."
     Sharpening      = "FSR's sharpening of the upscaled picture; nothing with the game's upscaler (HLE_SHARPENING)."
     TextureDetail   = 'Textures one or two levels coarser everywhere, for a card whose memory fills up (HLE_TEXTURE_DETAIL).'
@@ -914,6 +927,21 @@ $dlssMB = [int][math]::Round((($dlssFiles | ForEach-Object { $_.Bytes } | Measur
 # The DLL NGX looks for in the model folder (HLE_DLSS_PATH).
 $dlssDll = 'nvngx_dlss.dll'
 
+# Apex Neural Rendering (ANR), as Apex Compute publishes it on its own GitHub page: the Windows SDK of v0.2.1,
+# which must be these bytes (SHA-256). None of it is in this repository or in what it installs: it goes from
+# Apex's page to this PC, only when the player presses the button (Apex allows nobody else to hand it out, and has
+# published no licence yet). What is kept of it is its bin folder, its README and its own list of SHA-256, which
+# is itself checked against the one here; anr.dll must be signed by Apex as well.
+$anrHome = Join-Path $kept 'anr'
+$anrVersion = '0.2.1'
+$anrPage = 'https://github.com/apex-compute/ANR'
+$anrZip = @{ Name = "anr-sdk-windows-x64-$anrVersion.zip"; Bytes = 70477670; Sha = '3C12D3DC4F47DC25E51AA6DE28649857A0B6FE6660CBEB13B7A19B521128E5C5' }
+$anrSums = '0DB210BA5997056FB1E2FBAE24750836DF5545BA320A3CB189E7B5EE41C8B92D'
+$anrDllBytes = 4627424
+$anrMB = [int][math]::Round($anrZip.Bytes / 1MB)
+# The DLL the engine looks for in the folder HLE_ANR_PATH names.
+$anrDll = 'anr.dll'
+
 # The maker of the graphics card the engine starts on, as DXGI names it (0x10de NVIDIA, 0x1002 AMD,
 # 0x8086 Intel; 0 when not known): what the window read from DXGI itself (HLE_LAUNCHER_VENDOR), else
 # Windows' own list of DXGI adapters (HKLM\SOFTWARE\Microsoft\DirectX, each with its VendorId and its own
@@ -1006,6 +1034,30 @@ function Test-DlssUsed($S) {
     $asked -and (Test-DlssCard) -and [bool](Find-Dlss $S).Path
 }
 
+# Whether this card is one Apex makes its frame generation for (GeForce GTX 16 and RTX, Radeon RX 5000 and newer with
+# the integrated ones of their kind, Intel Arc and Core Ultra), as the window reads its name (HLE_LAUNCHER_APEX). Not
+# told: not said to lack it; Apex's library looks at the card again at the start, and where it refuses the engine
+# generates with DLSS or FSR, as it does without these files.
+function Test-AnrCard { $env:HLE_LAUNCHER_APEX -ne '0' }
+
+# Apex's files on this PC: HLE_ANR_PATH of the extra settings or of this PC's, or the folder the button fills.
+# @{ Path; From }.
+function Find-Anr($S) {
+    $more = Get-MoreValue $S 'HLE_ANR_PATH'
+    if (Test-FileIn $more $anrDll) { return @{ Path = $more; From = 'HLE_ANR_PATH in More' } }
+    if (Test-FileIn $env:HLE_ANR_PATH $anrDll) { return @{ Path = $env:HLE_ANR_PATH; From = 'HLE_ANR_PATH' } }
+    $bin = Join-Path $anrHome 'bin'
+    if (Test-FileIn $bin $anrDll) { return @{ Path = $bin; From = "where Get Apex's frame generation puts it" } }
+    @{ Path = ''; From = '' }
+}
+
+# Whether a start with these choices names Apex's generator to the engine: picked, its files here, a card it is for,
+# and no other generator in the extra settings (HLE_FRAME_GENERATOR there wins).
+function Test-AnrReady($S) {
+    $named = (Get-MoreValue $S 'HLE_FRAME_GENERATOR').ToLowerInvariant()
+    $S.Anr -eq 'on' -and $named -in @('', 'auto', 'anr', '5') -and (Test-AnrCard) -and [bool](Find-Anr $S).Path
+}
+
 # One file got from NVIDIA, checked as Get NVIDIA's DLSS checks it: its size, its SHA-256 against
 # $dlssFiles and, for the DLL, NVIDIA's signature. '' when right, else what is wrong.
 function Test-DlssFile([string]$Path, $F) {
@@ -1079,6 +1131,106 @@ function Get-DlssFromNvidia([string]$Into, [scriptblock]$Say) {
         Remove-Item -LiteralPath $part -Recurse -Force -ErrorAction SilentlyContinue
         1
     } finally { if ($web) { $web.Dispose() } }
+}
+
+# The files of Apex's SDK in $Into, each against the SHA-256 Apex's own list gives it, the list against $anrSums,
+# and anr.dll's signature by Apex: @() when all are right, else what is wrong. Only what is kept is looked for.
+function Test-AnrKept([string]$Into) {
+    if (-not (Test-Path -LiteralPath $Into -PathType Container)) { return @("$Into is not there") }
+    $list = Join-Path $Into 'SHA256SUMS.txt'
+    if (-not (Test-Path -LiteralPath $list -PathType Leaf)) { return @('SHA256SUMS.txt is not there') }
+    if ((Get-FileHash -Algorithm SHA256 -LiteralPath $list).Hash -ne $anrSums) { return @('SHA256SUMS.txt is not the file Apex published') }
+    $wrong = @()
+    foreach ($line in [IO.File]::ReadAllLines($list)) {
+        if ($line -notmatch '^([0-9a-fA-F]{64})  (bin/.+|README\.md)$') { continue }
+        $sha, $name = $Matches[1], $Matches[2]
+        $file = Join-Path $Into $name.Replace('/', '\')
+        if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { $wrong += "$name is not there"; continue }
+        if ((Get-FileHash -Algorithm SHA256 -LiteralPath $file).Hash -ne $sha) { $wrong += "$name is not the file Apex published" }
+    }
+    if (-not $wrong.Count) {
+        $sig = Get-AuthenticodeSignature -LiteralPath (Join-Path $Into "bin\$anrDll")
+        if ($sig.Status -ne 'Valid' -or -not $sig.SignerCertificate -or $sig.SignerCertificate.Subject -notmatch '(^|, )O="?Apex Compute, Inc\.') {
+            $wrong += "$anrDll does not carry Apex's signature (Windows says $($sig.Status))"
+        }
+    }
+    $wrong
+}
+
+# Gets Apex's SDK from Apex's own release into $Into, as Get NVIDIA's DLSS does NVIDIA's: the one already there
+# checked first and, right, kept; else the archive into a folder of its own, checked, unpacked there, each file
+# checked, and only then in the place of what $Into was. 0 if got or kept, else 1.
+function Get-AnrFromApex([string]$Into, [scriptblock]$Say) {
+    if (Test-Path -LiteralPath $Into -PathType Container) {
+        & $Say "Checking the files already in $Into against the bytes Apex published and Apex's signature..."
+        $wrong = @(Test-AnrKept $Into)
+        if (-not $wrong.Count) {
+            & $Say "Already here: Apex's frame generation $anrVersion in $Into, the same bytes Apex published, signed by Apex. Nothing downloaded."
+            return 0
+        }
+        & $Say "Not all right ($($wrong -join '; ')): getting them again from Apex."
+    }
+    if (Get-Process -Name hle -ErrorAction SilentlyContinue) { & $Say 'Not now: hle.exe is running, and it may hold the DLL open.'; return 1 }
+    $part = "$Into.part"
+    $web = $null
+    $zip = $null
+    try {
+        [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+        if (Test-Path -LiteralPath $part) { Remove-Item -LiteralPath $part -Recurse -Force }
+        $new = Join-Path $part 'new'
+        New-Item -ItemType Directory -Force $new | Out-Null
+        & $Say ([string]::Format($en, "1/1: {0} ({1:N1} MB) from Apex's own page on GitHub, v{2}...", $anrZip.Name, ($anrZip.Bytes / 1MB), $anrVersion))
+        $to = Join-Path $part $anrZip.Name
+        $web = New-Object Net.WebClient
+        $web.Headers['User-Agent'] = 'Citrone'
+        $web.DownloadFile("$anrPage/releases/download/v$anrVersion/$($anrZip.Name)", $to)
+        $len = (Get-Item -LiteralPath $to).Length
+        if ($len -ne $anrZip.Bytes) { throw "$($anrZip.Name) has $len bytes, not Apex's $($anrZip.Bytes), as downloaded" }
+        $sha = (Get-FileHash -Algorithm SHA256 -LiteralPath $to).Hash
+        if ($sha -ne $anrZip.Sha) { throw "$($anrZip.Name) is not the file Apex published (its SHA-256 is $sha), as downloaded" }
+        & $Say 'Unpacking it and checking each file...'
+        Add-Type -AssemblyName System.IO.Compression.FileSystem
+        $zip = [IO.Compression.ZipFile]::OpenRead($to)
+        $inside = [IO.Path]::GetFullPath($new) + '\'
+        foreach ($e in $zip.Entries) {
+            # Its one folder left out; the headers and the example are for who builds with it.
+            if ($e.FullName -notmatch '^[^/\\]+/(bin/.+[^/]|README\.md|SHA256SUMS\.txt)$') { continue }
+            $file = [IO.Path]::GetFullPath((Join-Path $new $Matches[1].Replace('/', '\')))
+            if (-not $file.StartsWith($inside, [StringComparison]::OrdinalIgnoreCase)) { throw "$($e.FullName) would go outside its folder" }
+            New-Item -ItemType Directory -Force (Split-Path -Parent $file) | Out-Null
+            [IO.Compression.ZipFileExtensions]::ExtractToFile($e, $file, $true)
+        }
+        $zip.Dispose(); $zip = $null
+        $wrong = @(Test-AnrKept $new)
+        if ($wrong.Count) { throw ($wrong -join '; ') }
+        # The checked folder takes the old one's place, tried again for a few seconds: an antivirus may still hold
+        # a file just written.
+        for ($try = 1; ; $try++) {
+            try {
+                if (Test-Path -LiteralPath $Into) { Remove-Item -LiteralPath $Into -Recurse -Force -ErrorAction Stop }
+                Move-Item -LiteralPath $new -Destination $Into -ErrorAction Stop
+                break
+            } catch { if ($try -ge 10) { throw "they could not be put in $Into ($($_.Exception.Message))" }; Start-Sleep -Milliseconds 500 }
+        }
+        Remove-Item -LiteralPath $part -Recurse -Force -ErrorAction SilentlyContinue
+        & $Say "Got: Apex's frame generation $anrVersion in $Into, the same bytes Apex published, signed by Apex."
+        0
+    } catch {
+        if ($zip) { $zip.Dispose() }
+        & $Say "Not got: $($_.Exception.Message). Nothing was kept."
+        Remove-Item -LiteralPath $part -Recurse -Force -ErrorAction SilentlyContinue
+        1
+    } finally { if ($web) { $web.Dispose() } }
+}
+
+# Takes Apex's files away again: 0 when they are gone, else 1.
+function Remove-Anr([string]$From, [scriptblock]$Say) {
+    if (Get-Process -Name hle -ErrorAction SilentlyContinue) { & $Say 'Not now: hle.exe is running, and it may hold the DLL open.'; return 1 }
+    try {
+        foreach ($d in @($From, "$From.part")) { if (Test-Path -LiteralPath $d) { Remove-Item -LiteralPath $d -Recurse -Force -ErrorAction Stop } }
+        & $Say "Removed: Apex's frame generation is no longer on this PC."
+        0
+    } catch { & $Say "Not removed: $($_.Exception.Message)"; 1 }
 }
 
 # The Agility SDK's two DLLs, kept once for every copy on this PC (%LOCALAPPDATA%\hle\agility): Get
@@ -1492,6 +1644,11 @@ function Get-PlayArgs($S, [bool]$CachesOnly) {
         $found = Find-Dlss $S
         if ($found.From -ne 'beside hle.exe') { $more.HLE_DLSS_PATH = $found.Path }
     }
+    # Apex's frame generation: its folder and its name for the engine. Without the folder the engine does not look for it.
+    if (Test-AnrReady $S) {
+        $more.HLE_ANR_PATH = (Find-Anr $S).Path
+        $more.HLE_FRAME_GENERATOR = 'anr'
+    }
     # A card with no DirectX ray tracing: the engine goes on with host ray tracing off instead of
     # stopping (exit code 78). Nothing changes on a card that has it.
     if ($S.NoRayTracing -ne 'stop') { $more.HLE_ALLOW_NO_RT = '1' }
@@ -1547,7 +1704,7 @@ $menuPassed = [ordered]@{
 # engine tests): it is passed over the choice's own, so the row then changes nothing. The first named wins.
 $forcing = [ordered]@{
     Window = @('HLE_DISPLAY_MODE'); Output = @('HLE_RESOLUTION'); Fsr = @('HLE_UPSCALER', 'HLE_UPSCALER_SCALE'); Dlss = @('HLE_UPSCALER')
-    FrameGen = @('HLE_FRAME_GENERATION'); FidelityFX = @('HLE_FSR_PATH'); FrameRate = @('HLE_FRAME_RATE'); SkipMovies = @('HLE_SKIP_BINK')
+    FrameGen = @('HLE_FRAME_GENERATION'); Anr = @('HLE_FRAME_GENERATOR'); FidelityFX = @('HLE_FSR_PATH'); FrameRate = @('HLE_FRAME_RATE'); SkipMovies = @('HLE_SKIP_BINK')
     Cores = @('HLE_CORES'); PipelineThreads = @('HLE_PRELOAD_THREADS'); EmptyLists = @('HLE_SKIP_EMPTY_LISTS'); Counter = @('HLE_PERF_OVERLAY')
     Preset = @('HLE_PRESET'); Hdr = @('HLE_HDR'); AntiLag = @('HLE_ANTILAG2'); Controls = @('HLE_CONTROLS'); Prompts = @('HLE_PROMPTS')
     Language = @('HLE_LANGUAGE'); GameLanguage = @('HLE_GAME_LANGUAGE'); Mods = @('HLE_NO_MODS'); FrameTimes = @('HLE_FRAMETIMES')
@@ -1620,9 +1777,16 @@ function Get-EffectiveChoices($S, $Forced) {
     $adds = -not (& $offWord $frames)
     if (-not $adds) { & $say 'FrameGen' 'off' 'No frames are added.' }
     elseif ($by -eq 'off') { $adds = $false; & $say 'FrameGen' 'blocked' 'It needs upscaling on.' }
-    elseif ($by -in @('fsr', 'dlss') -and -not ($by -eq 'dlss' -and (Test-DlssFrames $S)) -and -not (Test-FileIn $ffx 'amd_fidelityfx_framegeneration_dx12.dll')) { $adds = $false; & $say 'FrameGen' 'blocked' "AMD's file for it is not here." }
+    elseif ($by -in @('fsr', 'dlss') -and -not ($by -eq 'dlss' -and (Test-DlssFrames $S)) -and -not ((Test-AnrReady $S) -and ($by -eq 'dlss' -or $ffx)) -and -not (Test-FileIn $ffx 'amd_fidelityfx_framegeneration_dx12.dll')) { $adds = $false; & $say 'FrameGen' 'blocked' "AMD's file for it is not here." }
     elseif (Test-FsrFramesOnly $S) { & $say 'FrameGen' 'on' 'AMD FSR makes 2x at most: it runs as 2x.' }
     else { & $say 'FrameGen' 'on' 'It adds frames between the game''s own.' }
+
+    if ($S.Anr -eq 'off' -and -not $Forced.Contains('Anr')) { & $say 'Anr' 'off' 'Apex makes no frames.' }
+    elseif ($Forced.Contains('Anr') -and "$($Forced.Anr.value)".Trim() -notin @('anr', '5', '', 'auto')) { & $say 'Anr' 'blocked' 'The extra settings name another generator of frames.' }
+    elseif (-not (Test-AnrCard)) { & $say 'Anr' 'blocked' 'Not for this card: a GeForce GTX 16 or RTX, a Radeon RX 5000 or newer (integrated ones too), or an Intel Arc or Core Ultra.' }
+    elseif (-not (Find-Anr $S).Path) { & $say 'Anr' 'blocked' 'Its files are not on this PC yet.' }
+    elseif (-not $adds) { & $say 'Anr' 'blocked' 'It needs frame generation on.' }
+    else { & $say 'Anr' 'on' 'It makes the added frames.' }
 
     if (-not $card) { }
     elseif (-not (Test-DlssCard)) { & $say 'Dlss' 'blocked' 'It needs an NVIDIA RTX card.' }
@@ -1871,7 +2035,7 @@ function Test-DlssFrames($S) {
 # is not there.
 function Test-FsrFramesOnly($S) {
     if ($S.FrameGen -in @('off', '2x') -or (Get-MoreValue $S 'HLE_FRAME_GENERATOR') -notin @('', 'auto', 'fsr')) { return $false }
-    -not (Test-DlssFrames $S)
+    -not (Test-DlssFrames $S) -and -not (Test-AnrReady $S)
 }
 
 # The disk of the saves folder picked, when it is not connected now ('' when it is, or none is picked).
@@ -3237,6 +3401,7 @@ if ($Facts) {
         $ffxCheck = New-Check $ffxCheck.Level "$($ffxCheck.Text) The folder picked ($($s.FidelityFX)) is not here: using $($ffx.Path)."
     }
     $dlssFound = Find-Dlss $s
+    $anrFound = Find-Anr $s
     $build = Resolve-Build $s
     $preset = Resolve-Preset $s
     $built = Join-Path $repo "target\$build\hle.exe"
@@ -3273,6 +3438,11 @@ if ($Facts) {
         dlss = [ordered]@{ nvidia = [bool](Test-DlssCard); path = $dlssFound.Path; from = $dlssFound.From; used = [bool](Test-DlssUsed $s)
             kept = [bool](-not @($dlssFiles | Where-Object { $p = Join-Path $dlssHome $_.Name; -not ((Test-Path -LiteralPath $p -PathType Leaf) -and (Get-Item -LiteralPath $p).Length -eq $_.Bytes) }).Count)
             home = $dlssHome; mb = $dlssMB; version = $dlssVersion }
+        # Apex's frame generation: whether this card is one it is for, where it is, whether the button has put it in
+        # its folder (the DLL's size: the quick look), and whether a start with these choices names it.
+        anr = [ordered]@{ card = [bool](Test-AnrCard); path = $anrFound.Path; from = $anrFound.From; used = [bool]((Test-AnrReady $s) -and $s.FrameGen -ne 'off' -and $s.Fsr -ne 'off')
+            kept = [bool](@(Get-Item -LiteralPath (Join-Path $anrHome "bin\$anrDll") -ErrorAction SilentlyContinue | Where-Object { $_.Length -eq $anrDllBytes }).Count)
+            home = $anrHome; mb = $anrMB; version = $anrVersion; page = $anrPage }
         search = [ordered]@{ notes = @($searchLog); seconds = [math]::Round($searchSeconds, 1); file = $searchLogFile }
     } | ConvertTo-Json -Depth 6 -Compress
     if ($Log) { [IO.File]::WriteAllText($Log, $json, (New-Object Text.UTF8Encoding $false)) } else { $json }
@@ -3317,6 +3487,21 @@ if ($CheckDlss) {
     $wrong = @(Test-DlssKept $dlssHome)
     if ($wrong.Count) { Write-Output "Not right: $($wrong -join '; ')"; exit 1 }
     Write-Output "Right: NVIDIA's DLSS $dlssVersion in $dlssHome, NVIDIA's bytes, signed by NVIDIA."
+    exit 0
+}
+if ($GetAnr -or $RemoveAnr) {
+    $sayStep = {
+        param([string]$Text)
+        Write-Host $Text
+        if ($Log) { [IO.File]::AppendAllText($Log, $Text + "`r`n", (New-Object Text.UTF8Encoding $false)) }
+    }
+    if ($RemoveAnr) { exit (Remove-Anr $anrHome $sayStep) }
+    exit (Get-AnrFromApex $anrHome $sayStep)
+}
+if ($CheckAnr) {
+    $wrong = @(Test-AnrKept $anrHome)
+    if ($wrong.Count) { Write-Output "Not right: $($wrong -join '; ')"; exit 1 }
+    Write-Output "Right: Apex's frame generation $anrVersion in $anrHome, Apex's bytes, signed by Apex."
     exit 0
 }
 if ($CheckFidelityFX) {

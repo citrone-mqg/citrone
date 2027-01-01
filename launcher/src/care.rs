@@ -87,12 +87,13 @@ pub(crate) fn downloading(line: &str) -> bool {
             .unwrap_or(false)
 }
 
-/// What a download stopped half way leaves behind, taken away (`what`: `ffx`, `dlss` or `get`).
+/// What a download stopped half way leaves behind, taken away (`what`: `ffx`, `dlss`, `anr` or `get`).
 pub(crate) fn remove_parts(what: &str) {
     let hle = local_dir().join("hle");
     let parts: &[&str] = match what {
         "ffx" => &["fidelityfx.part"],
         "dlss" => &["dlss.part"],
+        "anr" => &["anr.part"],
         "get" => &["downloads\\agility.nupkg.part", "downloads\\agility.part", "downloads\\vc_redist.x64.exe"],
         _ => &[],
     };
@@ -1228,6 +1229,8 @@ mod tests {
     fn a_downloads_steps_are_told_from_the_others() {
         assert!(downloading("Downloading the Agility SDK (33 MB) from NuGet..."));
         assert!(downloading("2/5: some.dll (12.0 MB) from AMD's FidelityFX SDK, v2.4.0..."));
+        assert!(downloading("1/1: sdk.zip (67.2 MB) from Apex's own page on GitHub, v0.2.1..."));
+        assert!(!downloading("Unpacking it and checking each file..."));
         for no in ["Checking the package against the SHA-512 NuGet publishes...", "Installing it (Windows asks for administrator rights: say yes)...", "Got: 5 files in x", "", "1/x: a from b"] {
             assert!(!downloading(no), "{no}");
         }

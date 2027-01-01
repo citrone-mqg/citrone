@@ -138,10 +138,12 @@ pub enum Generator {
     Mvfg,
     /// DittoSR's, through its runtime, on the same path as AMD's.
     Ditto,
+    /// Apex Neural Rendering's, through its SDK ([`crate::anr`]); there only where `HLE_ANR_PATH` is set.
+    Anr,
 }
 
 impl Generator {
-    const ALL: [Generator; 4] = [Generator::Dlss, Generator::Fsr, Generator::Mvfg, Generator::Ditto];
+    const ALL: [Generator; 5] = [Generator::Dlss, Generator::Fsr, Generator::Mvfg, Generator::Ditto, Generator::Anr];
 
     fn index(self) -> usize {
         self as usize
@@ -153,6 +155,7 @@ impl Generator {
             Generator::Fsr => "FSR",
             Generator::Mvfg => "MVFG",
             Generator::Ditto => "DittoSR",
+            Generator::Anr => "ANR",
         }
     }
 
@@ -164,6 +167,7 @@ impl Generator {
             Generator::Fsr => "layer: FSR frame generation",
             Generator::Mvfg => "layer: MVFG frame generation",
             Generator::Ditto => "layer: DittoSR frame generation",
+            Generator::Anr => "layer: ANR frame generation",
         }
     }
 
@@ -187,7 +191,7 @@ static ASKED_GENERATOR: AtomicU32 = AtomicU32::new(0);
 /// each generates to one of the title's, or why it is not there.
 /// (`crate::mfg::effective_max_generated` is applied dynamically so late
 /// `nvngx_dlssg.dll` loads on Ada/Blackwell are never frozen at 2x.)
-static OFFERED: [OnceLock<Result<u32, String>>; 4] = [const { OnceLock::new() }; 4];
+static OFFERED: [OnceLock<Result<u32, String>>; 5] = [const { OnceLock::new() }; 5];
 
 /// The versions of FSR frame generation AMD's runtime offers on the card,
 /// newest first; and the one it runs for the last context made.
@@ -195,7 +199,7 @@ static FSR_VERSIONS: OnceLock<Vec<String>> = OnceLock::new();
 static FSR_RUNS: Mutex<Option<String>> = Mutex::new(None);
 
 /// Why a generator was given up for the run, once it was.
-static GAVE_UP: [OnceLock<String>; 4] = [const { OnceLock::new() }; 4];
+static GAVE_UP: [OnceLock<String>; 5] = [const { OnceLock::new() }; 5];
 
 /// Frame generation does without [`prepare`] only where the layer does not
 /// answer the title's upscaler.
@@ -213,7 +217,7 @@ fn not_prepared(generator: Generator) -> String {
         Generator::Dlss => Some(crate::dlss::DLSS),
         Generator::Fsr => Some(crate::dlss::FSR),
         Generator::Ditto => Some(crate::dlss::DITTO),
-        Generator::Mvfg => None,
+        Generator::Mvfg | Generator::Anr => None,
     };
     no_upscaler(upscaler.and_then(crate::dlss::why_missing))
 }
@@ -247,11 +251,19 @@ fn offered_by(generator: Generator) -> Result<u32, String> {
 /// The generator [`ask_generator`] named; unless it named one, DLSS where it
 /// can generate, else FSR where it can.
 fn chosen() -> Generator {
-    match ASKED_GENERATOR.load(Relaxed) {
+    picked(ASKED_GENERATOR.load(Relaxed), can)
+}
+
+/// [`chosen`]'s rule. Apex's is the one with no upscaler of its own that is
+/// picked before the start: where its library refuses the card, or is given up,
+/// the frames asked for come from DLSS or FSR, not from nobody.
+fn picked(asked: u32, can: impl Fn(Generator) -> bool) -> Generator {
+    match asked {
         1 => Generator::Dlss,
         2 => Generator::Fsr,
         3 => Generator::Mvfg,
         4 => Generator::Ditto,
+        5 if can(Generator::Anr) || !(can(Generator::Dlss) || can(Generator::Fsr)) => Generator::Anr,
         _ if !can(Generator::Dlss) && can(Generator::Fsr) => Generator::Fsr,
         _ => Generator::Dlss,
     }
@@ -287,7 +299,7 @@ pub fn ask(count: u32) -> u32 {
 /// time; taken at the title's next present.
 pub fn ask_generator(which: Option<u32>) {
     ASKED_GENERATOR.store(
-        which.filter(|n| (1..=4).contains(n)).unwrap_or(0),
+        which.filter(|n| (1..=5).contains(n)).unwrap_or(0),
         Relaxed,
     );
 }
@@ -320,6 +332,7 @@ pub fn status() -> String {
             Generator::Fsr => hle_core::i18n::format("status.fg_fsr_active", &[&count, &(count + 1), &fsr_version()]),
             Generator::Mvfg => hle_core::i18n::format("status.fg_mvfg_active", &[&count, &(count + 1)]),
             Generator::Ditto => hle_core::i18n::format("status.fg_ditto_active", &[&count, &(count + 1)]),
+            Generator::Anr => hle_core::i18n::format("status.fg_anr_active", &[&count, &(count + 1)]),
         }
     };
     if asked > most {
@@ -413,11 +426,15 @@ pub fn set_camera_source(source: fn() -> Option<Camera>) {
 pub fn prepare() -> Vec<String> {
     let mut lines = Vec::new();
     for generator in Generator::ALL {
+        if generator == Generator::Anr && !crate::anr::named() {
+            continue;
+        }
         let _ = OFFERED[generator.index()].get_or_init(|| match generator {
             Generator::Dlss => available_dlss(),
             Generator::Fsr => available_fsr(),
             Generator::Mvfg => available_mvfg(),
             Generator::Ditto => available_ditto(),
+            Generator::Anr => available_anr(),
         });
         let found = offered_by(generator);
         let name = generator.name();
@@ -427,6 +444,7 @@ pub fn prepare() -> Vec<String> {
                 most + 1,
                 match generator {
                     Generator::Dlss | Generator::Mvfg | Generator::Ditto => String::new(),
+                    Generator::Anr => crate::anr::said().map_or(String::new(), |said| format!("; {said}")),
                     Generator::Fsr => format!("; versions {}", FSR_VERSIONS.get().map_or(String::new(), |v| v.join(", "))),
                 }
             ),
@@ -777,6 +795,14 @@ fn available_ditto() -> Result<u32, String> {
     Ok(FSR_MOST)
 }
 
+/// The most frames Apex's library generates to one of the title's, or why it is not there.
+fn available_anr() -> Result<u32, String> {
+    if CAMERA_SOURCE.get().is_none() {
+        return Err(NO_CAMERA_HOOK.to_owned());
+    }
+    crate::anr::prepare()
+}
+
 /// What the layer's answer to the title's upscaler dispatch (DLSS's or
 /// FSR's) knows of the frame.
 pub(crate) struct Dispatched {
@@ -836,11 +862,11 @@ static SUBMITTED: Mutex<Option<Inputs>> = Mutex::new(None);
 
 // Since the last report.
 /// By generator ([`Generator::index`]).
-static GENERATED: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
+static GENERATED: [AtomicU64; 5] = [const { AtomicU64::new(0) }; 5];
 static PRESENTED: AtomicU64 = AtomicU64::new(0);
 static TITLE_FRAMES: AtomicU64 = AtomicU64::new(0);
 /// By generator.
-static FAILED: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
+static FAILED: [AtomicU64; 5] = [const { AtomicU64::new(0) }; 5];
 static NO_INPUTS: AtomicU64 = AtomicU64::new(0);
 static NO_CAMERA: AtomicU64 = AtomicU64::new(0);
 static STEPPED_ASIDE: AtomicU64 = AtomicU64::new(0);
@@ -850,7 +876,7 @@ static DROPPED: AtomicU64 = AtomicU64::new(0);
 static COPIED: AtomicU64 = AtomicU64::new(0);
 static UNSUBMITTED: AtomicU64 = AtomicU64::new(0);
 /// Since the start; by generator.
-static FEATURES: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
+static FEATURES: [AtomicU64; 5] = [const { AtomicU64::new(0) }; 5];
 static COPIES_MADE: AtomicU64 = AtomicU64::new(0);
 
 fn describe(texture: &ID3D12Resource) -> (D3D12_RESOURCE_DESC, (u64, u32, i32)) {
@@ -1193,6 +1219,7 @@ enum Of {
     Ngx(NgxFeature),
     Fsr(crate::fsrfg::Context),
     Mvfg(crate::mvfg::Context),
+    Anr(crate::anr::Context),
 }
 
 /// NGX's feature and the map it is evaluated with.
@@ -1721,6 +1748,21 @@ fn make_feature(list: &ID3D12GraphicsCommandList, made: Made) -> Option<Feature>
                 None
             }
         },
+        Generator::Anr => {
+            let (inverted, jittered, at_output) = crate::fsrfg::told(made.flags);
+            let size = [picture.0, picture.1];
+            match crate::anr::Context::make(list, size, DXGI_FORMAT(picture.2), inverted, jittered, at_output) {
+                Ok(context) => Some(Of::Anr(context)),
+                Err(why) => {
+                    tracing::error!(
+                        picture = format_args!("{}x{} format {}", picture.0, picture.1, picture.2),
+                        render = format_args!("{}x{}", render[0], render[1]),
+                        "ANR frame generation: {why}; the title's frames are presented as they are"
+                    );
+                    None
+                }
+            }
+        }
     };
     memory("right after the frame generation feature is made");
     let of = of?;
@@ -1752,6 +1794,12 @@ fn make_feature(list: &ID3D12GraphicsCommandList, made: Made) -> Option<Feature>
             card_memory_mb = context.memory / (1 << 20),
             generated_each = generated_each(),
             "MVFG frame generation: context made"
+        ),
+        Of::Anr(_) => tracing::info!(
+            picture = format_args!("{}x{} format {}", picture.0, picture.1, picture.2),
+            render = format_args!("{}x{}", render[0], render[1]),
+            generated_each = generated_each(),
+            "ANR frame generation: feature made"
         ),
     }
     Some(Feature { of, made_for: made })
@@ -1922,7 +1970,8 @@ fn give_up(
 ) {
     let why = why.to_string();
     if GAVE_UP[generator.index()].set(why.clone()).is_ok() {
-        let named = ASKED_GENERATOR.load(Relaxed) != 0;
+        // Apex's leaves its place to another though it was named ([`picked`]).
+        let named = ASKED_GENERATOR.load(Relaxed) != 0 && generator != Generator::Anr;
         tracing::error!(
             "{}",
             give_up_line(generator, &why, named, to_try().as_deref())
@@ -1931,7 +1980,7 @@ fn give_up(
 }
 
 /// The line that says `generator` is given up for the run: why, what
-/// follows (`named`: a generator was asked for by name, so no other takes
+/// follows (`named`: it was asked for by name, so no other takes
 /// over) and, on a line of its own, what to try.
 fn give_up_line(generator: Generator, why: &str, named: bool, to_try: Option<&str>) -> String {
     let after = if named {
@@ -1984,6 +2033,26 @@ mod give_up_tests {
     use super::{
         FAILURES_TO_GIVE_UP, Generator, failures_in_a_row, give_up_line, gives_up, to_try,
     };
+
+    #[test]
+    fn where_apex_cannot_generate_dlss_or_fsr_does_and_the_others_stay_as_asked() {
+        use Generator::*;
+        let with = |asked, there: &[Generator]| super::picked(asked, |g| there.contains(&g));
+        assert_eq!(with(5, &[Anr, Dlss, Fsr]), Anr);
+        assert_eq!(with(5, &[Dlss, Fsr]), Dlss);
+        assert_eq!(with(5, &[Fsr, Mvfg]), Fsr);
+        // Nobody else either: it is Apex's reason that is said.
+        assert_eq!(with(5, &[]), Anr);
+        assert_eq!(with(5, &[Mvfg]), Anr);
+        for (asked, generator) in [(1, Dlss), (2, Fsr), (3, Mvfg), (4, Ditto)] {
+            assert_eq!(with(asked, &[Anr, Dlss, Fsr]), generator);
+            assert_eq!(with(asked, &[]), generator);
+        }
+        // None asked for: never Apex's.
+        assert_eq!(with(0, &[Anr, Fsr]), Fsr);
+        assert_eq!(with(0, &[Anr, Dlss, Fsr]), Dlss);
+        assert_eq!(with(0, &[Anr]), Dlss);
+    }
 
     #[test]
     fn a_generator_is_given_up_at_the_eighth_failure_in_a_row() {
@@ -2257,7 +2326,7 @@ pub(crate) fn present(
         render: inputs.render,
         flags: match generator {
             Generator::Dlss | Generator::Mvfg => 0,
-            Generator::Fsr | Generator::Ditto => {
+            Generator::Fsr | Generator::Ditto | Generator::Anr => {
                 crate::fsrfg::flags(inputs.depth_inverted, inputs.vectors_jittered, inputs.vectors_at_output, format)
             }
         },
@@ -2412,6 +2481,31 @@ pub(crate) fn present(
                         };
                         failure = context.generate(list, &frame).err();
                     }
+                    Of::Anr(context) => {
+                        let [right, up, forward, _] = view.axes();
+                        let frame = crate::anr::Frame {
+                            depth: &inputs.copies.depth,
+                            vectors: &inputs.copies.vectors,
+                            picture: &pictures.kept,
+                            hudless: hudless.as_ref(),
+                            outputs: &pictures.generated,
+                            render: inputs.render,
+                            vectors_size: inputs.vectors_size,
+                            vectors_scale: inputs.vectors_scale,
+                            jitter: inputs.jitter,
+                            near: view.near,
+                            far: view.far,
+                            depth_inverted: inputs.depth_inverted,
+                            vectors_jittered: inputs.vectors_jittered,
+                            reset,
+                            clip_to_earlier: single(&view.clip_to_clip_of(&earlier)),
+                            earlier_to_clip: single(&earlier.clip_to_clip_of(&view)),
+                            right,
+                            up,
+                            forward,
+                        };
+                        failure = context.generate(list, &frame).err();
+                    }
                 }
                 let to_show: Vec<_> = pictures
                     .generated
@@ -2453,7 +2547,7 @@ pub(crate) fn present(
     if feature.is_none() || failure.is_some() {
         failed.fetch_add(1, Relaxed);
         if let Some(why) = failure {
-            static SAID: [AtomicBool; 4] = [const { AtomicBool::new(false) }; 4];
+            static SAID: [AtomicBool; 5] = [const { AtomicBool::new(false) }; 5];
             if !SAID[generator.index()].swap(true, Relaxed) {
                 tracing::error!(
                     "{} frame generation: {why}; the frame is presented as it is (said once; counted)",
@@ -2832,8 +2926,8 @@ pub(crate) fn report(frames: f64) {
     }
     let take = |v: &AtomicU64| v.swap(0, Relaxed) as f64;
     let per_second = |v: f64| if seconds > 0.0 { v / seconds } else { 0.0 };
-    let [dlss, fsr, mvfg, ditto] = Generator::ALL.map(|g| g.index());
-    for (name, index) in [("MVFG", mvfg), ("DittoSR", ditto)] {
+    let [dlss, fsr, mvfg, ditto, anr] = Generator::ALL.map(|g| g.index());
+    for (name, index) in [("MVFG", mvfg), ("DittoSR", ditto), ("ANR", anr)] {
         tracing::debug!(
             "  frame generation by {name}: per second {:.1} frames generated; per frame of the title {:.2} failed; \
              since the start {} contexts made",
@@ -3158,6 +3252,7 @@ mod card_time_tests {
             "layer: FSR frame generation",
             "layer: MVFG frame generation",
             "layer: DittoSR frame generation",
+            "layer: ANR frame generation",
             "layer: frame generation's copies of the title's picture",
             "layer: frame generation's pictures into the window",
         ];

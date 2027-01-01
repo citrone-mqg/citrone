@@ -53,6 +53,21 @@ pub(crate) fn dlss_card(vendor: u32, name: &str) -> bool {
     vendor == crate::nvheap::NVIDIA && name.split(|c: char| !c.is_ascii_alphanumeric()).any(|w| w == "RTX")
 }
 
+/// Whether Apex makes its frame generation for a card of this maker and name: GeForce GTX 16 and RTX, Radeon RX
+/// 5000 and newer, Intel Arc (Apex's own list; GTX 9 and 10 it does not plan). None: the name does not say, and
+/// Apex's library looks for itself. So for the integrated ones, where Apex takes those of the same kinds (a Radeon
+/// 780M, a Core Ultra's `Intel(R) Graphics`), and for a Vega, which is in its tables but not in its list.
+pub(crate) fn apex_card(vendor: u32, name: &str) -> Option<bool> {
+    match card_family(vendor, name).0 {
+        "GTX 16" | "RTX" | "RTX 20" | "RTX 30" | "RTX 40" | "RTX 50" => Some(true),
+        "RDNA 1" | "RDNA 2" | "RDNA 3" | "RDNA 4" | "Intel Arc" => Some(true),
+        "GTX" => Some(false),
+        "GCN" if !name.to_ascii_uppercase().contains("VEGA") => Some(false),
+        "Intel iGPU" if ["UHD", "HD", "IRIS"].iter().any(|old| name.to_ascii_uppercase().split(|c: char| !c.is_ascii_alphanumeric()).any(|w| w == *old)) => Some(false),
+        _ => None,
+    }
+}
+
 /// A card's family by its maker and DXGI name, and whether it has ray tracing in hardware: what the
 /// presets and the vendor-only rows go by. `RDNA 3`, `RTX 30`, `GTX 16`, `Radeon iGPU`, ...; '' when the
 /// name says nothing known.
@@ -477,7 +492,44 @@ water_quality=high
 
 #[cfg(test)]
 mod dlss_card_tests {
-    use super::dlss_card;
+    use super::{apex_card, dlss_card};
+
+    /// Apex's frame generation is kept from the cards Apex leaves out, and from no card whose name does not say.
+    #[test]
+    fn apex_takes_gtx_16_and_rtx_rx_5000_and_arc() {
+        for (vendor, name) in [
+            (0x10de, "NVIDIA GeForce RTX 3060"),
+            (0x10de, "NVIDIA GeForce GTX 1660 SUPER"),
+            (0x10de, "Quadro RTX 4000"),
+            (0x1002, "AMD Radeon RX 5700 XT"),
+            (0x1002, "AMD Radeon RX 7900 XTX"),
+            (0x1002, "AMD Radeon RX 9070 XT"),
+            (0x8086, "Intel(R) Arc(TM) A770 Graphics"),
+            (0x8086, "Intel(R) Arc(TM) 140V GPU (16GB)"),
+        ] {
+            assert_eq!(apex_card(vendor, name), Some(true), "{name}");
+        }
+        for (vendor, name) in [
+            (0x10de, "NVIDIA GeForce GTX 1060 6GB"),
+            (0x10de, "NVIDIA GeForce GTX 980"),
+            (0x1002, "Radeon RX 580 Series"),
+            (0x8086, "Intel(R) UHD Graphics 770"),
+            (0x8086, "Intel(R) Iris(R) Xe Graphics"),
+        ] {
+            assert_eq!(apex_card(vendor, name), Some(false), "{name}");
+        }
+        for (vendor, name) in [
+            (0x1002, "AMD Radeon(TM) Graphics"),
+            (0x1002, "AMD Radeon 780M Graphics"),
+            (0x1002, "AMD Custom GPU 0405"),
+            (0x1002, "Radeon RX Vega"),
+            (0x8086, "Intel(R) Graphics"),
+            (0x10de, ""),
+            (0, "a card"),
+        ] {
+            assert_eq!(apex_card(vendor, name), None, "{name}");
+        }
+    }
 
     /// NVIDIA's DLSS is offered to RTX cards only, whatever else the name says.
     #[test]

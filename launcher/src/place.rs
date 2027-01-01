@@ -173,13 +173,16 @@ fn go(picked: &Path, from: &Path) {
         keep_mark(&to).map_err(|e| format!("Not moved, Citrone is where it was: {e}."))?;
         // From here the new copy is the one used: the choices that name a file of the old one follow it.
         care::job(JOB, NAME, Some(99), "Opening it from there", false, false, false);
+        // (A choices file kept in the folder itself goes with it: the one over there is the one read from now on.)
         let old = settings();
         let new = follow(&old, from, &to);
+        let here = std::path::absolute(&paths().settings).unwrap_or_else(|_| paths().settings.clone());
+        let file = followed(&here, from, &to);
         if new != old {
-            write_whole(&paths().settings, &new).map_err(|e| format!("Not moved: the choices could not be kept ({e})."))?;
+            write_whole(&file, &new).map_err(|e| format!("Not moved: the choices could not be kept ({e})."))?;
         }
         crate::window::open_moved(&to, from).inspect_err(|_| {
-            let _ = write_whole(&paths().settings, &old);
+            let _ = write_whole(&file, &old);
         })?;
         // (Its launcher waits for this one to close.)
         crate::pc::card_follows(from, &to);

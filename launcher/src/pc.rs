@@ -126,6 +126,11 @@ pub(crate) fn tell_script(c: &mut Command) {
     {
         c.env("HLE_LAUNCHER_HDR", word(hdr));
     }
+    if std::env::var_os("HLE_LAUNCHER_APEX").is_none()
+        && let Some(on) = crate::sysinfo::apex_card(crate::sysinfo::card().0, &crate::sysinfo::card_name())
+    {
+        c.env("HLE_LAUNCHER_APEX", word(on));
+    }
     if std::env::var_os("HLE_LAUNCHER_RT").is_none() {
         let (family, rt) = crate::sysinfo::card_family(crate::sysinfo::card().0, &crate::sysinfo::card_name());
         // (A graphics part inside the processor may have it or not: its name does not say.)
@@ -184,6 +189,11 @@ fn reg_text(root: HKEY, key: &str, name: &str, kind: REG_ROUTINE_FLAGS) -> Optio
         }
         Some(String::from_utf16_lossy(&buf))
     }
+}
+
+/// The version written in the installed-apps entry `key` of this user; `None` when there is no entry.
+pub(crate) fn installed_version(key: &str) -> Option<String> {
+    reg_text(HKEY_CURRENT_USER, key, "DisplayVersion", RRF_RT_REG_SZ)
 }
 
 /// A number of the registry (`REG_DWORD`).

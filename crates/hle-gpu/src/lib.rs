@@ -20,6 +20,7 @@ pub use submitzones::stages_timed as submit_stages_timed;
 pub mod framewaits;
 #[cfg(feature = "aftermath")]
 mod aftermath;
+pub mod anr;
 mod allocators;
 mod asideup;
 mod askwhy;

@@ -485,6 +485,13 @@ fn same_path(a: &Path, b: &Path) -> bool {
 
 /// The interposer is NVIDIA's, by its Authenticode signature.
 fn verify_signature(path: &Path) -> Result<(), String> {
+    signed(path).map_err(|code| {
+        format!("{} is not validly signed ({code:#x}; HLE_STREAMLINE_VERIFY=0 skips the check)", path.display())
+    })
+}
+
+/// The file has a valid Authenticode signature; Err: Windows' code.
+pub(crate) fn signed(path: &Path) -> Result<(), u32> {
     use windows_sys::Win32::Security::WinTrust::*;
     let file = wide(path);
     let mut info = WINTRUST_FILE_INFO {
@@ -509,15 +516,7 @@ fn verify_signature(path: &Path) -> Result<(), String> {
     data.dwStateAction = WTD_STATEACTION_CLOSE;
     // SAFETY: as above; closes the state the first call opened.
     unsafe { WinVerifyTrust(std::ptr::null_mut(), &mut action, (&raw mut data).cast()) };
-    if code == 0 {
-        Ok(())
-    } else {
-        Err(format!(
-            "{} is not validly signed ({:#x}; HLE_STREAMLINE_VERIFY=0 skips the check)",
-            path.display(),
-            code as u32
-        ))
-    }
+    if code == 0 { Ok(()) } else { Err(code as u32) }
 }
 
 fn load(path: &Path) -> Result<Sl, String> {
