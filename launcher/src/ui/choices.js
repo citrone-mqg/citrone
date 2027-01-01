@@ -240,6 +240,14 @@ function choicesFree(f) {
 
 // More than the 2x AMD FSR can make is asked of it, as the program saw (launcher.ps1, Get-Warnings).
 const choicesFramesCut = () => !['off', '2x'].includes(S.FrameGen) && !!facts && (facts.warnings || []).some(w => /^Frame generation: AMD FSR makes 2x/.test(w));
+// More than the 3x Apex's can make is asked of it.
+const choicesApexCut = () => !['off', '2x'].includes(S.FrameGen) && !!facts && (facts.warnings || []).some(w => /^Frame generation: Apex makes 3x/.test(w));
+// Apex's files on this PC are not the version this launcher offers: one it knows by its number, or another.
+const anrOther = () => { const a = (facts && facts.anr) || {}; return a.card !== false && a.here && a.here !== a.version ? a : null; };
+const anrOtherText = a => a.here === '?'
+  ? L(`Citrone is checked with Apex's v${a.version}; the files on this PC are another version.`, `Citrone è controllato con la v${a.version} di Apex; i file su questo PC sono di un'altra versione.`)
+  : L(`Apex's v${a.version} is here, checked with Citrone. This PC has v${a.here}.`, `C'è la v${a.version} di Apex, controllata con Citrone. Su questo PC c'è la v${a.here}.`);
+const anrOtherGet = a => L(`Get v${a.version} (${a.mb || '?'} MB)`, `Scarica la v${a.version} (${a.mb || '?'} MB)`);
 // What stands in a choice's way on this PC, with what puts it right: the first that counts, or null.
 // { level: warn | note, text, acts: [{ id, label, click }], busy }
 function choicesTrouble(k) {
@@ -270,6 +278,7 @@ function choicesTrouble(k) {
       const f = files();
       if (f) return f.busy ? f : Object.assign(f, ffx.path || (ffxGet && ffxGet.level === 'bad') ? {} : { text: "It needs AMD's files, and they are not on this PC: as it is, no frames are added." });
       if (choicesFramesCut()) return { level: 'note', text: 'AMD FSR makes 2x at most: it runs as 2x.', acts: [set('frames', 'Use 2x', 'FrameGen', '2x')] };
+      if (choicesApexCut()) return { level: 'note', text: 'Apex makes 3x at most: it runs as 3x.', acts: [set('frames', 'Use 3x', 'FrameGen', '3x')] };
       return pc.vendor === 0x1002 ? { level: 'note', text: 'Turn AFMF off in AMD Software: the two do not work together.' } : null;
     }
     case 'Anr': {
@@ -279,7 +288,8 @@ function choicesTrouble(k) {
       if (anrGet && anrGet.busy) return { busy: true, text: anrGet.text };
       if (!a.path) return { level: 'warn', text: anrGet && anrGet.level === 'bad' ? anrGet.text : "Apex's files are not on this PC: as it is, it does nothing.", acts: [{ id: 'anr', label: L(`Get it from Apex (${a.mb || '?'} MB)`, `Scaricala da Apex (${a.mb || '?'} MB)`), click: () => getAnr() }] };
       if (S.FrameGen === 'off') return { level: 'warn', text: 'It needs frame generation on: as it is, no frames are added.', acts: [set('anr-frames', 'Turn frame generation on', 'FrameGen', '2x')] };
-      return { level: 'note', text: 'A beta, not tried in play with this game yet. Best from 30 fps of its own up.' };
+      if (anrOther()) return { level: 'note', text: anrGet && anrGet.level === 'bad' ? anrGet.text : anrOtherText(a), acts: [{ id: 'anr', label: anrOtherGet(a), click: () => getAnr() }] };
+      return { level: 'note', text: 'A beta, tried in play on a GeForce RTX 3060 only. Best at 2x, from 30 fps of its own up.' };
     }
     case 'AntiLag': return S.AntiLag === 'on' && S.FrameGen !== 'off' ? { level: 'warn', text: 'It waits while frame generation runs.', acts: [set('framegen', 'Turn frame generation off', 'FrameGen', 'off')] } : null;
     case 'Sharpening': return S.Sharpening !== 'off' && noUpscaling ? { level: 'warn', text: 'It works on an upscaled picture only, and Upscaling is off.', acts: [set('upscaling', 'Turn upscaling on', 'Fsr', 'quality')] } : null;
@@ -412,7 +422,7 @@ function choicesGets() {
   const late = k => { const t = choicesTrouble(k); return t && (t.busy || t.level === 'warn') ? t.text : ''; };
   const up = S.Fsr === 'off' ? '' : late('Fsr');
   add('Fsr', dlssUsed() ? 'NVIDIA DLSS' : 'AMD FSR', up ? 'blocked' : S.Fsr === 'off' ? 'off' : 'on', up || renderSize());
-  add('FrameGen', 'Frame generation', S.FrameGen === 'off' ? 'off' : late('FrameGen') ? 'blocked' : 'on', S.FrameGen === 'off' ? '' : late('FrameGen') || (choicesFramesCut() ? 'AMD FSR makes 2x at most: it runs as 2x.' : '') || L(`${S.FrameGen}: more frames shown, a little more delay.`, `${S.FrameGen}: più frame mostrati, un po' più di ritardo.`));
+  add('FrameGen', 'Frame generation', S.FrameGen === 'off' ? 'off' : late('FrameGen') ? 'blocked' : 'on', S.FrameGen === 'off' ? '' : late('FrameGen') || (choicesFramesCut() ? 'AMD FSR makes 2x at most: it runs as 2x.' : choicesApexCut() ? 'Apex makes 3x at most: it runs as 3x.' : '') || L(`${S.FrameGen}: more frames shown, a little more delay.`, `${S.FrameGen}: più frame mostrati, un po' più di ritardo.`));
   if (rowShown('AntiLag')) add('AntiLag', 'AMD Anti-Lag 2', S.AntiLag === 'off' ? 'off' : late('AntiLag') ? 'blocked' : 'on', late('AntiLag'));
   add('Hdr', 'HDR', S.Hdr === 'off' ? 'off' : late('Hdr') ? 'blocked' : 'on', S.Hdr === 'off' ? '' : late('Hdr') ? 'Windows has HDR off on this screen.' : pc.nits > 0 ? L(`Up to ${pc.nits} nits, from the screen.`, `Fino a ${pc.nits} nit, dallo schermo.`) : '');
   if (pc.rt === false) out.push({ k: 'NoRayTracing', name: 'Ray tracing', state: 'blocked', text: 'This card has none.' });

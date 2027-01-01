@@ -3,6 +3,13 @@
 What is new, in broad lines, newest first. The launcher's Updates shows the versions here that the copy it
 updates has not got yet. Each version is a `## ` line (date and name) with `- ` lines under it.
 
+## 2027-01-01 1.0.6 Apex, steadier
+
+- **Apex's frame generation makes 3x at most**, and 2x is the one to start with. Played by a tester on a GeForce RTX 3060, more than that left the game fewer frames of its own: about 22 of the game's own frames a second at 2x, 18 at 5x, 16 at 6x. With 4x picked, the launcher says it runs as 3x and offers to set it.
+- **The launcher says when the Apex on your PC is not the version Citrone was checked with**, in Graphics and on Home, with a button that gets the right one. A newer version of theirs is offered only once we have looked through it and tried it. Nothing is downloaded by itself.
+- In the Lab, off by default: **Frame generation: even steps between pictures**. With the card full, the added pictures could come out at uneven times. On a Radeon RX 7900 XTX, with a stand-in of the game and Apex at 2x, they went from 11 to 31 ms apart to 18 to 22. It has not been tried in play yet, nor on NVIDIA and Intel cards: tell us how it goes.
+- Without Apex, nothing changes. Settings, saves, shaders and pipelines already made stay as they are.
+
 ## 2027-01-01 1.0.5 Apex frames
 
 - **Apex frame generation, a choice of yours, off by default** (launcher, Graphics, Frame rate, with Advanced on). It makes the added frames in place of AMD FSR, for cards without a good generator of their own: GeForce GTX 16 and RTX, Radeon RX 5000 and newer, integrated ones included, Intel Arc and Core Ultra. On other cards the row says why not.

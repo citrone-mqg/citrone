@@ -337,7 +337,7 @@ fn the_picture_between_two_frames_has_the_square_half_way() {
         let last = LEFT + STEP * (FRAMES - 1);
         (1..).zip(&made).map(|(n, made)| {
             let at = |left: usize| apart(made, &picture(left));
-            let here = last - STEP + STEP * n / (count + 1);
+            let here = last - STEP + (STEP * n + count.div_ceil(2)) / (count + 1); // (to the nearest pixel)
             let found = [at(last - STEP), at(here), at(last)];
             println!("{name}, {n} of {count}: from the frame before {:.2}, from its place {:.2}, from the last {:.2}", found[0], found[1], found[2]);
             if let Some(to) = std::env::var_os("HLE_ANR_TEST_OUT") {

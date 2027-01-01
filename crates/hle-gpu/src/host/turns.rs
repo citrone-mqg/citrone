@@ -41,6 +41,11 @@ pub(super) fn turn(queue: usize) -> Option<MutexGuard<'static, ()>> {
     (queue == crate::queues::GRAPHICS && on()).then(|| TURN.lock().unwrap_or_else(|e| e.into_inner()))
 }
 
+/// [`turn`] of the graphics queue, for calls of frame generation's into the driver beside it (`crate::dlssfg::own`).
+pub(crate) fn graphics() -> Option<MutexGuard<'static, ()>> {
+    turn(crate::queues::GRAPHICS)
+}
+
 /// Frame generation's Present of `swap_chain`, in its turn.
 pub(crate) fn present(swap_chain: &IDXGISwapChain3) -> HRESULT {
     let flags = super::present_flags();

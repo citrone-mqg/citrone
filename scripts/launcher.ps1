@@ -277,7 +277,7 @@ $help = @{
     HdrMaxNits      = "The brightest the screen shows, told to the game in HDR (HLE_HDR_MAX_NITS). Set it by hand when highlights look flat or clipped."
     HdrPaperWhite   = 'How bright menus and HUD are in HDR (HLE_HDR_PAPER_WHITE).'
     Dlss            = "NVIDIA cards only: NVIDIA's DLSS does the upscaling in place of AMD FSR, at the size Upscaling picks (HLE_UPSCALER=dlss). A sharper, steadier picture than FSR at the same size, so a lower size (Performance) still looks good and gives more fps. It needs NVIDIA's file: Get NVIDIA's DLSS. With frame generation on, AMD FSR stays. Nothing changes on other cards."
-    Anr             = "Apex Neural Rendering makes the added frames in place of AMD FSR (HLE_FRAME_GENERATOR=anr), with Frame generation on. A beta by Apex Compute, not part of Citrone: Get Apex's frame generation gets it from them. For a GeForce GTX 16 or RTX, a Radeon RX 5000 or newer (integrated ones too), or an Intel Arc or Core Ultra. Not tried in play with this game yet."
+    Anr             = "Apex Neural Rendering makes the added frames in place of AMD FSR (HLE_FRAME_GENERATOR=anr), with Frame generation on. A beta by Apex Compute, not part of Citrone: Get Apex's frame generation gets it from them. For a GeForce GTX 16 or RTX, a Radeon RX 5000 or newer (integrated ones too), or an Intel Arc or Core Ultra. Tried in play on one card so far, a GeForce RTX 3060. It makes 3x at most; 2x is the one to start with."
     FsrVersion      = "Which AMD FSR runs: FSR 4 or FSR 3.1 (HLE_FSR_VERSION). On cards before RDNA 4, FSR 3.1 can show less blocky ghosting in motion. HLE_FSR_VERSION in Windows or More wins over this."
     Sharpening      = "FSR's sharpening of the upscaled picture; nothing with the game's upscaler (HLE_SHARPENING)."
     TextureDetail   = 'Textures one or two levels coarser everywhere, for a card whose memory fills up (HLE_TEXTURE_DETAIL).'
@@ -938,6 +938,10 @@ $anrPage = 'https://github.com/apex-compute/ANR'
 $anrZip = @{ Name = "anr-sdk-windows-x64-$anrVersion.zip"; Bytes = 70477670; Sha = '3C12D3DC4F47DC25E51AA6DE28649857A0B6FE6660CBEB13B7A19B521128E5C5' }
 $anrSums = '0DB210BA5997056FB1E2FBAE24750836DF5545BA320A3CB189E7B5EE41C8B92D'
 $anrDllBytes = 4627424
+# The versions of it this launcher had before, by the SHA-256 of their own list: what an older one on a PC is called
+# when a newer one is offered in its place. (A version comes here, and the one above moves on, only once it has been
+# looked through and tried with the engine: the launcher never offers one that was not.)
+$anrEarlier = @{}
 $anrMB = [int][math]::Round($anrZip.Bytes / 1MB)
 # The DLL the engine looks for in the folder HLE_ANR_PATH names.
 $anrDll = 'anr.dll'
@@ -1131,6 +1135,16 @@ function Get-DlssFromNvidia([string]$Into, [scriptblock]$Say) {
         Remove-Item -LiteralPath $part -Recurse -Force -ErrorAction SilentlyContinue
         1
     } finally { if ($web) { $web.Dispose() } }
+}
+
+# The version of Apex's files in the folder the button fills: '' for none, '?' for one this launcher does not know.
+# (By the SHA-256 of Apex's own list beside them: the quick look.)
+function Get-AnrHere {
+    if (-not (Test-FileIn (Join-Path $anrHome 'bin') $anrDll)) { return '' }
+    $sums = Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $anrHome 'SHA256SUMS.txt') -ErrorAction SilentlyContinue
+    if (-not $sums) { return '?' }
+    if ($sums.Hash -eq $anrSums) { return $anrVersion }
+    if ($anrEarlier.ContainsKey($sums.Hash)) { $anrEarlier[$sums.Hash] } else { '?' }
 }
 
 # The files of Apex's SDK in $Into, each against the SHA-256 Apex's own list gives it, the list against $anrSums,
@@ -1779,6 +1793,7 @@ function Get-EffectiveChoices($S, $Forced) {
     elseif ($by -eq 'off') { $adds = $false; & $say 'FrameGen' 'blocked' 'It needs upscaling on.' }
     elseif ($by -in @('fsr', 'dlss') -and -not ($by -eq 'dlss' -and (Test-DlssFrames $S)) -and -not ((Test-AnrReady $S) -and ($by -eq 'dlss' -or $ffx)) -and -not (Test-FileIn $ffx 'amd_fidelityfx_framegeneration_dx12.dll')) { $adds = $false; & $say 'FrameGen' 'blocked' "AMD's file for it is not here." }
     elseif (Test-FsrFramesOnly $S) { & $say 'FrameGen' 'on' 'AMD FSR makes 2x at most: it runs as 2x.' }
+    elseif (Test-AnrFramesCut $S) { & $say 'FrameGen' 'on' 'Apex makes 3x at most: it runs as 3x.' }
     else { & $say 'FrameGen' 'on' 'It adds frames between the game''s own.' }
 
     if ($S.Anr -eq 'off' -and -not $Forced.Contains('Anr')) { & $say 'Anr' 'off' 'Apex makes no frames.' }
@@ -2038,6 +2053,9 @@ function Test-FsrFramesOnly($S) {
     -not (Test-DlssFrames $S) -and -not (Test-AnrReady $S)
 }
 
+# Whether 4x and more come to Apex's 3x.
+function Test-AnrFramesCut($S) { $S.FrameGen -notin @('off', '2x', '3x') -and (Test-AnrReady $S) }
+
 # The disk of the saves folder picked, when it is not connected now ('' when it is, or none is picked).
 function Get-MissingSavesDisk($S) {
     $dir = Get-MoreValue $S 'HLE_DATA_DIR'
@@ -2086,6 +2104,7 @@ function Get-Warnings($S) {
         if ($S.Fsr -eq 'off') { $w += 'Frame generation needs AMD FSR on: with Upscaling off it stays off.' }
         elseif ((Get-CardVendor) -eq 0x1002) { $w += 'Frame generation: turn AFMF off in AMD Software, they do not work together.' }
         if ($S.Fsr -ne 'off' -and (Test-FsrFramesOnly $S)) { $w += "Frame generation: AMD FSR makes 2x at most, so $($S.FrameGen) runs as 2x. Frame generator, in the F10 menu, has one that makes more (MVFG)." }
+        if ($S.Fsr -ne 'off' -and (Test-AnrFramesCut $S)) { $w += "Frame generation: Apex makes 3x at most, so $($S.FrameGen) runs as 3x." }
         if ($S.AntiLag -eq 'on') { $w += 'Frame generation: Anti-Lag 2 is not active while it runs.' }
     }
     # (The game's own size is left out: it is the one it comes with, for every detail.)
@@ -3442,7 +3461,7 @@ if ($Facts) {
         # its folder (the DLL's size: the quick look), and whether a start with these choices names it.
         anr = [ordered]@{ card = [bool](Test-AnrCard); path = $anrFound.Path; from = $anrFound.From; used = [bool]((Test-AnrReady $s) -and $s.FrameGen -ne 'off' -and $s.Fsr -ne 'off')
             kept = [bool](@(Get-Item -LiteralPath (Join-Path $anrHome "bin\$anrDll") -ErrorAction SilentlyContinue | Where-Object { $_.Length -eq $anrDllBytes }).Count)
-            home = $anrHome; mb = $anrMB; version = $anrVersion; page = $anrPage }
+            home = $anrHome; mb = $anrMB; version = $anrVersion; page = $anrPage; here = (Get-AnrHere) }
         search = [ordered]@{ notes = @($searchLog); seconds = [math]::Round($searchSeconds, 1); file = $searchLogFile }
     } | ConvertTo-Json -Depth 6 -Compress
     if ($Log) { [IO.File]::WriteAllText($Log, $json, (New-Object Text.UTF8Encoding $false)) } else { $json }

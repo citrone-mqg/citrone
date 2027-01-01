@@ -17,8 +17,9 @@ use windows::Win32::Graphics::Direct3D12::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
 use windows::core::Interface;
 
-/// The most frames generated to one of the title's (6x).
-const MOST: u32 = 5;
+/// The most frames generated to one of the title's (3x). The library offers up to five; each costs the card as much
+/// again, and the title's own frames pay for it (an RTX 3060 in play: 18 of them a second at 5x, 16 at 6x, 22 at 2x).
+const MOST: u32 = 2;
 /// `ANR_MAKE_VERSION(1, 0, 0)`.
 const API_VERSION: u32 = 1 << 22;
 const BACKEND_D3D12: i32 = 1;

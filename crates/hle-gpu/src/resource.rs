@@ -2040,6 +2040,12 @@ impl HostTexture {
         own
     }
 
+    /// [`Self::own`], for a test that presents a picture of its own.
+    #[cfg(test)]
+    pub(crate) fn of_test(texture: windows::Win32::Graphics::Direct3D12::ID3D12Resource, rest: u32) -> HostTexture {
+        HostTexture::own(texture, rest)
+    }
+
     /// The host copy of a resource object at a loaded handle
     /// (`crate::mips`): the handle's own texture, which rests in `rest`
     /// ([`HostTexture::rest`]). Its bytes on the card are counted with the

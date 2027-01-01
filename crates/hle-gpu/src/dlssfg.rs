@@ -37,7 +37,8 @@
 //! generated on a list of ours and the first is shown at once; the others
 //! and the title's own picture, kept in a texture of ours, are shown at
 //! even steps of the title's frame time by a thread of ours ([`pacer`]).
-//! The title's present call never waits for any of it.
+//! The title's present call never waits for any of it. (Or all of them are
+//! shown on a queue of their own, each when the card's own pace says: [`own`].)
 //!
 //! Where the title presents more planes than its picture (`crate::planes`:
 //! its interface, of another size), frames are generated from the picture
@@ -98,6 +99,8 @@ use windows::core::Interface;
 use crate::dlss::{Map, Params, init_result_text, result_text, succeeded};
 use crate::host::{Host, HostList, transition};
 use crate::object::This;
+
+pub(crate) mod own;
 
 /// `NVSDK_NGX_Feature_FrameGeneration`.
 const NGX_FEATURE_FRAME_GENERATION: i32 = 11;
@@ -1165,6 +1168,8 @@ struct OwnList {
     list: ID3D12GraphicsCommandList,
     sent: u64,
     zones: crate::cardzones::OwnerLanded,
+    /// The card's time at the end of a list that shows a picture, where it is taken ([`own::measured`]).
+    stamp: Option<own::Stamp>,
 }
 
 /// What the card's time goes under (`crate::cardzones`) in the list that
@@ -1329,7 +1334,15 @@ struct Presenting {
     /// A picture the title's thread put into the swap chain's buffer and
     /// left for [`pacer`] to present ([`Owed`]).
     owed: Owed,
+    /// With the swap chain on a queue of our own: that queue's lists and what it has to show ([`own`]).
+    own: Option<own::Own>,
+    /// The clock of the queue the pictures are shown on, and the times they were through it.
+    clock: Option<own::Clock>,
+    screen: own::Screen,
 }
+
+/// [`PRESENTING`], locked.
+type Held = MutexGuard<'static, Option<Presenting>>;
 
 /// A present the title's thread owes (community work; NVIDIA cards only,
 /// `crate::nvidia` `Part::FgHandOff`): it records a picture's copy into the
@@ -1438,6 +1451,9 @@ impl Presenting {
             anchor: None,
             meter: ShownMeter::new(),
             owed: Owed::None,
+            own: None,
+            clock: None,
+            screen: own::Screen::new(),
         })
     }
 
@@ -1466,67 +1482,31 @@ impl Presenting {
         name: &'static str,
         record: impl FnOnce(&ID3D12GraphicsCommandList, &crate::cardzones::OwnerLanded),
     ) -> bool {
+        self.run_shown(host, name, None, record)
+    }
+
+    /// [`Self::run`], of a list that shows a picture (`shown`) where the card's time of it is taken.
+    fn run_shown(
+        &mut self,
+        host: &Host,
+        name: &'static str,
+        shown: Option<own::Sent>,
+        record: impl FnOnce(&ID3D12GraphicsCommandList, &crate::cardzones::OwnerLanded),
+    ) -> bool {
+        if shown.is_some() {
+            self.read_stamps(host);
+        }
         // SAFETY: our fence.
         let finished = unsafe { self.fence.GetCompletedValue() };
         self.retiring.retain(|(value, _)| *value > finished);
         // (Behind the fence's reading: the list taken below has landed.)
         self.land();
-        let index = match self.lists.iter().position(|l| l.sent <= finished) {
-            Some(i) => i,
-            None => {
-                // SAFETY: plain object creation.
-                let made = unsafe {
-                    (|| -> windows::core::Result<OwnList> {
-                        let allocator: ID3D12CommandAllocator = host.device.CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT)?;
-                        let list: ID3D12GraphicsCommandList =
-                            host.device.CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, &allocator, None)?;
-                        list.Close()?;
-                        Ok(OwnList {
-                            allocator,
-                            list,
-                            sent: 0,
-                            zones: Default::default(),
-                        })
-                    })()
-                };
-                match made {
-                    Ok(list) => {
-                        self.lists.push(list);
-                        self.lists.len() - 1
-                    }
-                    Err(e) => {
-                        tracing::warn!(error = %e, "frame generation: no host list");
-                        return false;
-                    }
-                }
-            }
-        };
-        let own = &mut self.lists[index];
-        // SAFETY: the list's last run has finished; `record` records into
-        // an open list; the list is closed before it runs.
-        let ran = unsafe {
-            (|| -> windows::core::Result<()> {
-                own.allocator.Reset()?;
-                own.list.Reset(&own.allocator, None)?;
-                own.zones.begin(&own.list, name);
-                record(&own.list, &own.zones);
-                own.zones.close(host, &own.list);
-                own.list.Close()?;
-                host.run_own(&own.list, &self.fence, self.sent + 1)
-            })()
-        };
-        match ran {
-            Ok(()) => {
-                self.sent += 1;
-                own.sent = self.sent;
-                true
-            }
-            Err(e) => {
-                own.zones.not_sent();
-                tracing::warn!(error = %e, "frame generation: a list of ours did not run");
-                false
-            }
+        let (fence, value) = (&self.fence, self.sent + 1);
+        let ran = run_list(host, &mut self.lists, (finished, value), Some(name), shown, record, |list| host.run_own(list, fence, value));
+        if ran {
+            self.sent = value;
         }
+        ran
     }
 
     /// Keeps `thing` until the list of ours run last has finished.
@@ -1546,56 +1526,17 @@ impl Presenting {
         debug_assert!(self.owed != Owed::Presenting);
         self.pay();
         let Some(pictures) = self.pictures.clone() else { return };
-        let source = match shown {
-            Shown::Kept => &pictures.kept,
-            Shown::Generated(i) => &pictures.generated[i],
-        };
         // SAFETY: our swap chain.
         let back = unsafe {
             let index = self.swap_chain.GetCurrentBackBufferIndex();
             self.swap_chain.GetBuffer::<ID3D12Resource>(index)
         };
         let Ok(back) = back else { return };
-        let (size, format) = self.window;
-        // Copied where it has the window's size, drawn stretched where not.
-        let whole = [pictures.made_for.0, pictures.made_for.1] == size
-            && !crate::planes::exposure_active()
-            && crate::planes::aspect_viewport(size).is_none();
+        let window = self.window;
         // The layer's panel over the picture, if one shows: its buffer.
         let mut panel = None;
-        let ran = self.run(host, CARD_SHOWN, |list, _| {
-            let mut state = D3D12_RESOURCE_STATE_PRESENT;
-            let to = |state: &mut D3D12_RESOURCE_STATES, next: D3D12_RESOURCE_STATES| {
-                if *state != next {
-                    // SAFETY: an open list of ours and the swap chain's
-                    // current buffer, in the state the list left it in.
-                    unsafe { list.ResourceBarrier(&[transition(&back, *state, next)]) };
-                    *state = next;
-                }
-            };
-            // SAFETY: an open list of ours, the swap chain's current buffer
-            // and textures of ours in their states of rest.
-            unsafe {
-                if whole {
-                    to(&mut state, D3D12_RESOURCE_STATE_COPY_DEST);
-                    list.CopyResource(&back, source);
-                }
-                if !whole || !pictures.over.is_empty() {
-                    to(&mut state, D3D12_RESOURCE_STATE_RENDER_TARGET);
-                    if !whole {
-                        crate::planes::record(host, list, &back, size, format, source, DXGI_FORMAT(pictures.made_for.2), false);
-                    }
-                    for (plane, viewed) in &pictures.over {
-                        crate::planes::record(host, list, &back, size, format, plane, *viewed, true);
-                    }
-                }
-                if crate::overlay::shown() {
-                    to(&mut state, D3D12_RESOURCE_STATE_COPY_DEST);
-                    panel = crate::overlay::record(host, list, &back, format, size[0], size[1]);
-                }
-                to(&mut state, D3D12_RESOURCE_STATE_PRESENT);
-            }
-        });
+        let sent = own::measured().then(|| own::Sent::now(shown, self.last));
+        let ran = self.run_shown(host, CARD_SHOWN, sent, |list, _| panel = record_shown(host, list, &back, window, &pictures, shown));
         if let Some(panel) = panel {
             // Until that list has run (or at once, if it did not).
             self.retire(Box::new(panel));
@@ -1665,13 +1606,40 @@ impl Presenting {
     /// Our pictures for a frame of this size and format, with `count`
     /// generated ones, and our copies for the planes `over` it.
     fn pictures_for(&mut self, size: [u32; 2], format: DXGI_FORMAT, count: usize, over: &[Over]) -> Option<Arc<Pictures>> {
-        let key = (size[0], size[1], format.0);
-        let (over_descs, over_for): (Vec<_>, Vec<_>) = over.iter().map(|plane| describe(&plane.0.texture)).unzip();
-        if let Some(p) =
-            self.pictures.as_ref().filter(|p| p.made_for == key && p.generated.len() == count && p.over_for == over_for)
-        {
+        let wanted = PicturesFor::of(size, format, count, over);
+        if let Some(p) = self.pictures.as_ref().filter(|p| wanted.fits(p)) {
             return Some(p.clone());
         }
+        let made = wanted.make()?;
+        if let Some(old) = self.pictures.replace(made.clone()) {
+            self.retire(Box::new(old));
+        }
+        Some(made)
+    }
+}
+
+/// What a set of pictures is asked for: see [`Presenting::pictures_for`].
+struct PicturesFor<'a> {
+    size: [u32; 2],
+    format: DXGI_FORMAT,
+    count: usize,
+    over: &'a [Over<'a>],
+    over_descs: Vec<D3D12_RESOURCE_DESC>,
+    over_for: Vec<(u64, u32, i32)>,
+}
+
+impl<'a> PicturesFor<'a> {
+    fn of(size: [u32; 2], format: DXGI_FORMAT, count: usize, over: &'a [Over<'a>]) -> Self {
+        let (over_descs, over_for) = over.iter().map(|plane| describe(&plane.0.texture)).unzip();
+        PicturesFor { size, format, count, over, over_descs, over_for }
+    }
+
+    fn fits(&self, p: &Pictures) -> bool {
+        p.made_for == (self.size[0], self.size[1], self.format.0) && p.generated.len() == self.count && p.over_for == self.over_for
+    }
+
+    fn make(self) -> Option<Arc<Pictures>> {
+        let PicturesFor { size, format, count, over, over_descs, over_for } = self;
         let desc = D3D12_RESOURCE_DESC {
             Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
             Width: u64::from(size[0]),
@@ -1696,12 +1664,168 @@ impl Presenting {
                 Some((texture(&desc, OVER_REST)?, plane.1))
             })
             .collect::<Option<Vec<_>>>()?;
-        let made = Arc::new(Pictures { kept, generated, over, made_for: key, over_for });
-        if let Some(old) = self.pictures.replace(made.clone()) {
-            self.retire(Box::new(old));
-        }
-        Some(made)
+        Some(Arc::new(Pictures { kept, generated, over, made_for: (size[0], size[1], format.0), over_for }))
     }
+}
+
+/// Records with `record` into one of `lists` whose last run has finished (by the fence's value `finished`; a new one
+/// if none has) and runs it with `send`, which signals the fence with `value` behind it. Its card time goes under
+/// `name` where one is given, and a picture it shows (`shown`) leaves the card's time behind its copy. False if there
+/// was no list or it did not run.
+fn run_list(
+    host: &Host,
+    lists: &mut Vec<OwnList>,
+    (finished, value): (u64, u64),
+    name: Option<&'static str>,
+    shown: Option<own::Sent>,
+    record: impl FnOnce(&ID3D12GraphicsCommandList, &crate::cardzones::OwnerLanded),
+    send: impl FnOnce(&ID3D12GraphicsCommandList) -> windows::core::Result<()>,
+) -> bool {
+    // (A list whose time is still to be read is not taken: the card may have ended it since the last reading.)
+    let index = match lists.iter().position(|l| l.sent <= finished && !l.stamp.as_ref().is_some_and(own::Stamp::unread)) {
+        Some(i) => i,
+        None => {
+            // SAFETY: plain object creation.
+            let made = unsafe {
+                (|| -> windows::core::Result<OwnList> {
+                    let allocator: ID3D12CommandAllocator = host.device.CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT)?;
+                    let list: ID3D12GraphicsCommandList =
+                        host.device.CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, &allocator, None)?;
+                    list.Close()?;
+                    Ok(OwnList { allocator, list, sent: 0, zones: Default::default(), stamp: None })
+                })()
+            };
+            match made {
+                Ok(list) => {
+                    lists.push(list);
+                    lists.len() - 1
+                }
+                Err(e) => {
+                    tracing::warn!(error = %e, "frame generation: no host list");
+                    return false;
+                }
+            }
+        }
+    };
+    let own = &mut lists[index];
+    // SAFETY: the list's last run has finished; `record` records into
+    // an open list; the list is closed before it runs.
+    let ran = unsafe {
+        (|| -> windows::core::Result<()> {
+            own.allocator.Reset()?;
+            own.list.Reset(&own.allocator, None)?;
+            if let Some(name) = name {
+                own.zones.begin(&own.list, name);
+            }
+            record(&own.list, &own.zones);
+            if let Some(shown) = shown {
+                own::Stamp::take(&mut own.stamp, host, &own.list, shown);
+            }
+            if name.is_some() {
+                own.zones.close(host, &own.list);
+            }
+            own.list.Close()?;
+            send(&own.list)
+        })()
+    };
+    match ran {
+        Ok(()) => {
+            own.sent = value;
+            true
+        }
+        Err(e) => {
+            own.zones.not_sent();
+            if let Some(stamp) = &mut own.stamp {
+                stamp.drop_it();
+            }
+            tracing::warn!(error = %e, "frame generation: a list of ours did not run");
+            false
+        }
+    }
+}
+
+/// Records into `list` the copies of the title's picture, `shown`, and of the planes `over` it into ours; the title's
+/// picture is left in `state`.
+fn record_kept(
+    list: &ID3D12GraphicsCommandList,
+    shown: &crate::resource::HostTexture,
+    over: &[Over],
+    pictures: &Pictures,
+    state: D3D12_RESOURCE_STATES,
+) {
+    let (mut read, mut unread) = crate::barriers::bracket(shown, crate::barriers::ACCESS_COPY_SOURCE);
+    for plane in over {
+        let (there, from) = crate::barriers::bracket(plane.0, crate::barriers::ACCESS_COPY_SOURCE);
+        read.extend(there);
+        unread.extend(from);
+    }
+    crate::barriers::record_textures(list, &read);
+    // SAFETY: an open list of ours; the title's textures, in or bracketed to a layout that holds a copy's read; our
+    // pictures and copies in their states of rest.
+    unsafe {
+        list.ResourceBarrier(&[transition(&pictures.kept, PICTURE_REST, D3D12_RESOURCE_STATE_COPY_DEST)]);
+        list.CopyResource(&pictures.kept, &shown.texture);
+        for ((ours, _), plane) in pictures.over.iter().zip(over) {
+            list.ResourceBarrier(&[transition(ours, OVER_REST, D3D12_RESOURCE_STATE_COPY_DEST)]);
+            list.CopyResource(ours, &plane.0.texture);
+            list.ResourceBarrier(&[transition(ours, D3D12_RESOURCE_STATE_COPY_DEST, OVER_REST)]);
+        }
+        crate::barriers::record_textures(list, &unread);
+        list.ResourceBarrier(&[transition(&pictures.kept, D3D12_RESOURCE_STATE_COPY_DEST, state)]);
+    }
+}
+
+/// Records into `list` what puts one of `pictures` into `back`, the swap chain's current buffer, with the planes over
+/// it and the layer's panel, whose buffer it gives back: to be kept until the list has run.
+fn record_shown(
+    host: &Host,
+    list: &ID3D12GraphicsCommandList,
+    back: &ID3D12Resource,
+    (size, format): ([u32; 2], DXGI_FORMAT),
+    pictures: &Pictures,
+    shown: Shown,
+) -> Option<Vec<ID3D12Resource>> {
+    let source = match shown {
+        Shown::Kept => &pictures.kept,
+        Shown::Generated(i) => &pictures.generated[i],
+    };
+    // Copied where it has the window's size, drawn stretched where not.
+    let whole = [pictures.made_for.0, pictures.made_for.1] == size
+        && !crate::planes::exposure_active()
+        && crate::planes::aspect_viewport(size).is_none();
+    let mut panel = None;
+    let mut state = D3D12_RESOURCE_STATE_PRESENT;
+    let to = |state: &mut D3D12_RESOURCE_STATES, next: D3D12_RESOURCE_STATES| {
+        if *state != next {
+            // SAFETY: an open list of ours and the swap chain's
+            // current buffer, in the state the list left it in.
+            unsafe { list.ResourceBarrier(&[transition(back, *state, next)]) };
+            *state = next;
+        }
+    };
+    // SAFETY: an open list of ours, the swap chain's current buffer
+    // and textures of ours in their states of rest.
+    unsafe {
+        if whole {
+            to(&mut state, D3D12_RESOURCE_STATE_COPY_DEST);
+            list.CopyResource(back, source);
+        }
+        if !whole || !pictures.over.is_empty() {
+            to(&mut state, D3D12_RESOURCE_STATE_RENDER_TARGET);
+            if !whole {
+                crate::planes::record(host, list, back, size, format, source, DXGI_FORMAT(pictures.made_for.2), false);
+            }
+            for (plane, viewed) in &pictures.over {
+                crate::planes::record(host, list, back, size, format, plane, *viewed, true);
+            }
+        }
+        if crate::overlay::shown() {
+            to(&mut state, D3D12_RESOURCE_STATE_COPY_DEST);
+            panel = crate::overlay::record(host, list, back, format, size[0], size[1]);
+        }
+        to(&mut state, D3D12_RESOURCE_STATE_PRESENT);
+    }
+    panel
 }
 
 /// Makes the feature `made` names (NGX's on `list`).
@@ -2180,6 +2304,9 @@ fn switch(
             // The last frame's own picture before the caller presents this
             // one; then nothing of ours runs when all of it is released.
             p.catch_up(host);
+            if let Some(own) = p.own.as_mut() {
+                own.stop(host);
+            }
             p.wait();
             p.land();
         }
@@ -2225,17 +2352,44 @@ fn switch(
 /// swap chain's, which fits `shown`. True: its picture is shown by us,
 /// after the frames generated before it. False: the caller presents it as
 /// it always did (`plain`: it has to, the frame is read back at once), and
-/// nothing of ours waits to be shown.
+/// nothing of ours waits to be shown. `on_own`: the swap chain is on our
+/// queue ([`own`]), where every frame is shown by us; False there is a failure,
+/// and the caller puts the swap chain back on the graphics queue first.
 pub(crate) fn present(
     host: &Host,
     swap_chain: &IDXGISwapChain3,
     shown: &crate::resource::HostTexture,
     over: &[Over],
     size: [u32; 2],
-    window: [u32; 2],
-    format: DXGI_FORMAT,
+    window: ([u32; 2], DXGI_FORMAT),
     plain: bool,
+    on_own: bool,
 ) -> bool {
+    let (ours, before) = present_one(host, swap_chain, shown, over, size, window, plain, on_own);
+    if on_own && !ours {
+        // The caller presents its own after what waits.
+        drop(own::drained(held(&PRESENTING)));
+    }
+    if let Some((fence, value)) = before {
+        let called = Instant::now();
+        own::wait_for(&fence, value, Duration::from_millis(250));
+        crate::submitzones::present_part(crate::submitzones::PRESENT_TITLE, called);
+    }
+    ours
+}
+
+/// [`present`], up to what is waited for with the lock let go: on our queue, the generation of the frame before.
+fn present_one(
+    host: &Host,
+    swap_chain: &IDXGISwapChain3,
+    shown: &crate::resource::HostTexture,
+    over: &[Over],
+    size: [u32; 2],
+    (window, format): ([u32; 2], DXGI_FORMAT),
+    plain: bool,
+    on_own: bool,
+) -> (bool, Option<(ID3D12Fence, u64)>) {
+    let not_ours = || (false, None);
     // The frame's colour without the interface: this present's texture joins the
     // ring of textures the title presents, and the first copy submitted for it
     // since its last present, if any, is it (`crate::hudless`). Consumed
@@ -2245,7 +2399,7 @@ pub(crate) fn present(
     let target = wanted();
     if target.1 == 0 && generated_each() == 0 {
         // Off, and nothing of ours is left.
-        return false;
+        return not_ours();
     }
     let locking = Instant::now();
     // Nothing owed from the last frame first ([`Owed`]): the pacer has
@@ -2253,12 +2407,26 @@ pub(crate) fn present(
     let mut presenting = settled(held(&PRESENTING));
     crate::submitzones::present_part(crate::submitzones::PRESENT_LOCK, locking);
     let _zone = hle_tracy::zone!("frame generation: present");
+    if on_own {
+        // A change is between two frames: what waits of the last is shown first. Else a set of pictures for this one.
+        let changes = target.1 != generated_each() || running() != Some(target.0);
+        presenting = if changes { own::drained(presenting) } else { own::room(presenting) };
+    }
     let each = switch(&mut presenting, host, swap_chain, (window, format), target);
     if each == 0 {
-        return false;
+        return not_ours();
     }
     let generator = target.0;
-    let Some(p) = presenting.as_mut() else { return false };
+    let Some(p) = presenting.as_mut() else { return not_ours() };
+    if on_own != p.own.is_some() {
+        // (The swap chain changed queue since the last frame: nothing of ours waits, [`before_resize`].)
+        p.own = if on_own { own::Own::new(host, p.interval) } else { None };
+        p.clock = None;
+        p.screen = own::Screen::new();
+        if on_own && p.own.is_none() {
+            return not_ours();
+        }
+    }
     if p.swap_chain != *swap_chain {
         p.swap_chain = swap_chain.clone();
     }
@@ -2282,7 +2450,7 @@ pub(crate) fn present(
         counter.fetch_add(1, Relaxed);
         p.anew = true;
         p.earlier = None;
-        false
+        if on_own { own::alone(p, host, (shown, over), (size, format, each as usize), now) } else { not_ours() }
     };
     if plain {
         return aside(p, &STEPPED_ASIDE);
@@ -2334,7 +2502,15 @@ pub(crate) fn present(
     if p.refused == Some(wanted) {
         return aside(p, failed);
     }
-    let Some(pictures) = p.pictures_for(size, format, each as usize, over) else {
+    let set = match on_own {
+        true => own::set_for(p, size, format, each as usize, over),
+        false => p.pictures_for(size, format, each as usize, over),
+    };
+    let Some(pictures) = set else {
+        if on_own && own::full(p) {
+            // (The card stands for longer than `own::room` waits: this frame's trouble, not the generator's.)
+            return aside(p, failed);
+        }
         give_up(
             generator,
             format_args!("no textures for the generated frames"),
@@ -2363,26 +2539,7 @@ pub(crate) fn present(
         // one does (`crate::barriers::bracket`); our pictures and copies in
         // their states of rest, which they are left in.
         unsafe {
-            let (mut read, mut unread) = crate::barriers::bracket(shown, crate::barriers::ACCESS_COPY_SOURCE);
-            for plane in over {
-                let (there, from) = crate::barriers::bracket(plane.0, crate::barriers::ACCESS_COPY_SOURCE);
-                read.extend(there);
-                unread.extend(from);
-            }
-            crate::barriers::record_textures(list, &read);
-            list.ResourceBarrier(&[transition(&pictures.kept, PICTURE_REST, D3D12_RESOURCE_STATE_COPY_DEST)]);
-            list.CopyResource(&pictures.kept, &shown.texture);
-            for ((ours, _), plane) in pictures.over.iter().zip(over) {
-                list.ResourceBarrier(&[transition(ours, OVER_REST, D3D12_RESOURCE_STATE_COPY_DEST)]);
-                list.CopyResource(ours, &plane.0.texture);
-                list.ResourceBarrier(&[transition(ours, D3D12_RESOURCE_STATE_COPY_DEST, OVER_REST)]);
-            }
-            crate::barriers::record_textures(list, &unread);
-            list.ResourceBarrier(&[transition(
-                &pictures.kept,
-                D3D12_RESOURCE_STATE_COPY_DEST,
-                D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
-            )]);
+            record_kept(list, shown, over, &pictures, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
             if let Some(feature) = &feature {
                 let to_write: Vec<_> = pictures
                     .generated
@@ -2572,8 +2729,13 @@ pub(crate) fn present(
         // The title's picture is in ours: shown from there, once.
         p.anew = true;
         p.earlier = None;
+        if on_own {
+            let before = own::hand(p, pictures, 0, now);
+            WAITING.notify_one();
+            return (true, before);
+        }
         p.show(host, Shown::Kept, true);
-        return true;
+        return (true, None);
     }
     p.failures = 0;
     p.anew = false;
@@ -2581,6 +2743,13 @@ pub(crate) fn present(
     RESETS.fetch_add(u64::from(reset), Relaxed);
     GENERATED[generator.index()].fetch_add(u64::from(each), Relaxed);
     crate::host::frames_generated();
+    if on_own {
+        // All of them by the pacer, as the card makes them.
+        let before = own::hand(p, pictures, each, now);
+        drop(presenting);
+        WAITING.notify_one();
+        return (true, before);
+    }
     // The first generated frame now; the others and the title's own at
     // even steps of its frame time.
     p.show(host, Shown::Generated(0), true);
@@ -2593,12 +2762,12 @@ pub(crate) fn present(
     p.waiting.push_back((now + step * each, Shown::Kept));
     drop(presenting);
     WAITING.notify_one();
-    true
+    (true, None)
 }
 
 /// The swap chain's buffers are about to be made again: nothing of ours
 /// waits to be shown, and no list of ours that names a buffer still runs.
-pub(crate) fn before_resize() {
+pub(crate) fn before_resize(host: &Host) {
     let mut presenting = settled(held(&PRESENTING));
     let Some(p) = presenting.as_mut() else { return };
     DROPPED.fetch_add(p.waiting.len() as u64, Relaxed);
@@ -2607,6 +2776,9 @@ pub(crate) fn before_resize() {
     p.anew = true;
     p.earlier = None;
     p.wait();
+    if let Some(own) = p.own.as_mut() {
+        own.stop(host);
+    }
 }
 
 /// Whether the steps between shown pictures start when the card has made
@@ -2857,6 +3029,31 @@ fn pacer() {
         }
         if let Some(p) = presenting.as_mut() {
             p.land();
+        }
+        // On our queue, everything by its own rule ([`own::step`]).
+        if let Some(p) = presenting.as_mut()
+            && p.own.is_some()
+        {
+            match own::step(p, host) {
+                own::Next::Shown => {
+                    OWED.notify_all();
+                    continue;
+                }
+                own::Next::Made(fence, value) => {
+                    drop(presenting);
+                    own::wait_for(&fence, value, Duration::from_millis(50));
+                    presenting = held(&PRESENTING);
+                    continue;
+                }
+                own::Next::At(at) => {
+                    // (In short sleeps: the next frame's may be made before, or the title want them all shown.)
+                    drop(presenting);
+                    std::thread::sleep(at.saturating_duration_since(Instant::now()).min(Duration::from_millis(2)));
+                    presenting = held(&PRESENTING);
+                    continue;
+                }
+                own::Next::Idle => OWED.notify_all(),
+            }
         }
         // The first generated picture not yet made: once the card has made
         // it, the pictures that wait move by the time that took, so that

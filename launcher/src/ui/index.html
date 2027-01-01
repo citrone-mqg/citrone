@@ -1407,6 +1407,14 @@ function statusRows() {
       info: busy || say ? say : "A sharper picture than AMD FSR at the same size: the game can draw at a lower resolution for more fps. One click gets NVIDIA's own file (" + d.mb + ' MB).',
       acts: [{ label: busy ? 'Getting it…' : "Get NVIDIA's DLSS", icon: 'update', go: true, id: 'fix-dlss', disabled: busy || !!run, onclick: () => getDlss(true) }] });
   } else if (dw) used.add(dw);
+  // Apex's frame generation: only where its files are here and a version checked since is offered in their place.
+  const other = anrOther();
+  if (other) {
+    const busy = !!(anrGet && anrGet.busy);
+    add({ id: 'anr', name: "Apex's frame generation", level: S.Anr === 'on' ? 'news' : 'note', state: other.here === '?' ? 'Another version' : 'New version',
+      info: anrGet && anrGet.text ? anrGet.text : anrOtherText(other),
+      acts: [{ label: busy ? 'Getting it…' : anrOtherGet(other), icon: 'update', go: S.Anr === 'on', id: 'fix-anr', disabled: busy || !!run, onclick: getAnr }] });
+  }
   // What a start needs from the system's runtimes: missing only when launcher.ps1 says so.
   for (const [id, name, re, what] of [['agility', 'Agility SDK', /^Agility SDK/, 'agility'], ['vcruntime', 'Visual C++ runtime', /^Runtime:/, 'vcruntime']]) {
     if (!facts) continue;
@@ -2977,7 +2985,8 @@ function factRow(k) {
   }
   if (k === '#anr') {
     const busy = !!(anrGet && anrGet.busy), a = (facts && facts.anr) || {}, not = a.card === false;
-    const have = anrGet ? anrGet : not ? { text: 'Not for this card: a GeForce GTX 16 or RTX, a Radeon RX 5000 or newer (integrated ones too), or an Intel Arc or Core Ultra.', level: 'warn' }
+    const other = anrOther();
+    const have = anrGet ? anrGet : other ? { text: anrOtherText(other), level: 'warn' } : not ? { text: 'Not for this card: a GeForce GTX 16 or RTX, a Radeon RX 5000 or newer (integrated ones too), or an Intel Arc or Core Ultra.', level: 'warn' }
       : a.path ? { text: L(`Already on this PC: ${a.path}` + (a.used ? '' : ' (not used with these choices)'), `Già su questo PC: ${a.path}` + (a.used ? '' : ' (non usata con queste scelte)')), level: 'ok' } : null;
     return h('div', { class: 'row' },
       h('div', { class: 'what' }, h('div', { class: 'name' }, "Get Apex's frame generation"),
@@ -2986,9 +2995,9 @@ function factRow(k) {
         say(have)),
       h('div', { class: 'btnrow' },
         h('button', { class: 'ghost small', id: 'anr-page', title: a.page || null, onclick: () => post('anrPage') }, "Apex's page"),
-        a.kept ? h('button', { class: 'ghost small', id: 'anr-remove', disabled: busy || !!run, onclick: removeAnr }, 'Remove it') : null,
+        a.kept || other ? h('button', { class: 'ghost small', id: 'anr-remove', disabled: busy || !!run, onclick: removeAnr }, 'Remove it') : null,
         h('button', { class: 'ghost', id: 'get-anr', disabled: busy || !!run || !facts || not, onclick: getAnr },
-          busy ? 'One moment…' : a.kept ? 'Check it again' : "Get it from Apex")));
+          busy ? 'One moment…' : other ? anrOtherGet(other) : a.kept ? 'Check it again' : "Get it from Apex")));
   }
   if (k === '#zoom') {
     return h('div', { class: 'row' },
@@ -3987,7 +3996,7 @@ function getDlss(fromStart) {
 function getAnr() {
   if (anrGet && anrGet.busy) return;
   const a = (facts && facts.anr) || {};
-  if (a.kept) {
+  if (a.kept && !anrOther()) {
     ask(L(`Apex's frame generation is already in ${a.home}. Check it again against the bytes Apex published and Apex's signature? `
       + `Nothing is downloaded while it is right; only if it is not is it got again from Apex (about ${a.mb} MB).`,
     `La frame generation di Apex è già in ${a.home}. Ricontrollarla con i byte pubblicati da Apex e con la sua firma? `
@@ -3996,10 +4005,12 @@ function getAnr() {
   }
   ask(L(`Get Apex Neural Rendering v${a.version || '?'} from Apex Compute's own page on GitHub, about ${a.mb || '?'} MB, to ${a.home || 'this PC'}? `
     + 'It is Apex\'s program, not ours: Citrone does not include it or hand it out, and only works with it. It is a beta, Apex has published no licence for it yet, '
-    + "and it has not been tried in play with this game: it may look wrong or close the game. Turn it off here if it does.",
+    + 'and it has been tried in play with this game on one card only (a GeForce RTX 3060): it may look wrong or close the game. Turn it off here if it does.'
+    + (anrOther() ? ' It takes the place of the version on this PC.' : ''),
   `Scaricare Apex Neural Rendering v${a.version || '?'} dalla pagina di Apex Compute su GitHub, circa ${a.mb || '?'} MB, in ${a.home || 'questo PC'}? `
     + 'È un programma di Apex, non nostro: Citrone non lo contiene e non lo distribuisce, ci funziona soltanto. È una beta, Apex non ne ha ancora pubblicato la licenza, '
-    + 'e non è stato provato in partita con questo gioco: l\'immagine può essere sbagliata o il gioco può chiudersi. Se succede, spegnilo qui.'),
+    + 'e in partita con questo gioco è stato provato su una sola scheda (una GeForce RTX 3060): l\'immagine può essere sbagliata o il gioco può chiudersi. Se succede, spegnilo qui.'
+    + (anrOther() ? ' Prende il posto della versione su questo PC.' : '')),
   'Get it from Apex', 'Not now', () => post('anr'));
 }
 function removeAnr() {

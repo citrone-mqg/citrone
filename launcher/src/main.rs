@@ -814,6 +814,13 @@ mod tests {
         // (Where AMD's files are not on the PC the upscaler does not run, and nobody adds frames.)
         let state = if facts.contains(r#""ffx":{"path":"""#) { "blocked" } else { "on" };
         assert!(facts.contains(&format!(r#""Anr":{{"state":"{state}""#)) && facts.contains(r#""card":true"#), "{facts}");
+        // Files this launcher does not know by their list are another version; none at all are none.
+        assert!(facts.contains(r#""here":"?""#), "{facts}");
+        assert!(!facts.contains("Apex makes 3x at most"), "2x is within it: {facts}");
+        let (_, facts) = run("Fsr=performance\r\nFrameGen=3x\r\nAnr=on\r\n", "1", "-Facts");
+        assert!(!facts.contains("Apex makes 3x at most"), "3x is within it: {facts}");
+        let (_, facts) = run("Fsr=performance\r\nFrameGen=4x\r\nAnr=on\r\n", "1", "-Facts");
+        assert!(facts.contains("Frame generation: Apex makes 3x at most, so 4x runs as 3x."), "{facts}");
         for (choices, fits, what) in [
             ("Fsr=performance\r\nFrameGen=2x\r\n", "1", "not picked"),
             (on, "0", "a card it is not for"),
@@ -859,6 +866,9 @@ mod tests {
         };
         let (code, said) = run("-CheckAnr");
         assert_eq!(code, Some(0), "{said}");
+        let (_, facts) = run("-Facts");
+        let version = facts.split(r#""anr":{"#).nth(1).and_then(|a| a.split(r#""version":""#).nth(1)).and_then(|v| v.split('"').next()).unwrap_or_default();
+        assert!(!version.is_empty() && facts.contains(&format!(r#""here":"{version}""#)), "the version offered is the one here: {facts}");
         let (code, said) = run("-GetAnr");
         assert!(code == Some(0) && said.contains("Already here") && said.contains("Nothing downloaded"), "{said}");
         let table = home.join("bin").join("path_table.json");

@@ -443,6 +443,21 @@
   "group": "Try something new"
 },
 {
+ "key": "HLE_FG_OWN_QUEUE",
+ "values": [
+  "1"
+ ],
+ "labels": [
+  "On"
+ ],
+ "release": "Off",
+ "label": "Frame generation: even steps between pictures",
+ "about": "With frame generation on and the graphics card full, the added pictures can come out at uneven times. On, the card shows them from a queue of its own, ahead of the game's next work, one at each even step. Measured with Apex on an AMD RX 7900 XTX and a stand-in of the game: at 2x, 18 to 22 ms between pictures, where it was 11 to 31. Not tried in play yet, nor on NVIDIA and Intel cards.",
+ "look": "with frame generation on, best with Apex: how smooth turning the camera and driving look, the menus, and how the controls feel. Any flicker, black picture or stop.",
+ "cost": "If the card does not go along, the game goes back to the usual way by itself.",
+ "group": "Try something new"
+},
+{
   "key": "HLE_NV_FG_HAND_OFF",
   "values": ["1"],
   "labels": ["On"],

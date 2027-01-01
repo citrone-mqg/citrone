@@ -4221,6 +4221,18 @@ fn the_card_line_names_the_card_its_driver_and_its_memory() {
 /// that lacks `D3D12_OPTIONS12.EnhancedBarriersSupported`. Falls back to the
 /// default adapter if `IDXGIFactory6` enumeration yields none.
 unsafe fn create_host_device() -> windows::core::Result<ID3D12Device> {
+    // A test told to (`HLE_TEST_WARP=1`) runs on Windows' software adapter, and never on the card instead.
+    #[cfg(test)]
+    if std::env::var_os("HLE_TEST_WARP").is_some_and(|v| v == "1") {
+        // SAFETY: plain object creation.
+        return unsafe {
+            let adapter: IDXGIAdapter1 = CreateDXGIFactory2::<IDXGIFactory4>(DXGI_CREATE_FACTORY_FLAGS(0))?.EnumWarpAdapter()?;
+            let mut device: Option<ID3D12Device> = None;
+            D3D12CreateDevice(&adapter, D3D_FEATURE_LEVEL_12_0, &mut device)?;
+            println!("on the software adapter, not the card");
+            device.ok_or_else(windows::core::Error::empty)
+        };
+    }
     let mut last_err: Option<windows::core::Error> = None;
     if let Ok(factory) = unsafe { CreateDXGIFactory2::<IDXGIFactory6>(DXGI_CREATE_FACTORY_FLAGS(0)) } {
         let mut idx = 0u32;
@@ -12444,6 +12456,31 @@ impl Host {
         Ok(())
     }
 
+    /// A buffer the card writes and a test reads.
+    #[cfg(test)]
+    pub(crate) fn readback_for_test(&self, bytes: u64) -> Option<ID3D12Resource> {
+        let heap = D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_READBACK, ..Default::default() };
+        let desc = D3D12_RESOURCE_DESC {
+            Dimension: D3D12_RESOURCE_DIMENSION_BUFFER,
+            Width: bytes,
+            Height: 1,
+            DepthOrArraySize: 1,
+            MipLevels: 1,
+            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
+            ..Default::default()
+        };
+        let mut made = None;
+        // SAFETY: a filled description.
+        unsafe { self.device.CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COPY_DEST, None, &mut made) }.ok()?;
+        made
+    }
+
+    /// The graphics queue, for what is made for it or read of it.
+    pub(crate) fn graphics_queue(&self) -> &ID3D12CommandQueue {
+        &self.queues[crate::queues::GRAPHICS]
+    }
+
     /// Sends `list`, a closed list of ours (the present's copy), as a
     /// flight ([`late`]): not waited for, settled with the
     /// others. `textures` are the title textures the copy or plane draws
@@ -16704,6 +16741,8 @@ struct Presenter {
     ahead: Vec<(HostList, u64)>,
     hwnd: HWND,
     meter: Meter,
+    /// The swap chain is on frame generation's queue (`crate::dlssfg::own`), not the graphics queue.
+    own_queue: bool,
 }
 
 /// The profiler's plots (`hle_tracy`), at each present: the frame's
@@ -19490,7 +19529,7 @@ impl Host {
             );
             // As before a resize: nothing of ours still holds a back buffer.
             settle_now(WHY_SYNC);
-            crate::dlssfg::before_resize();
+            crate::dlssfg::before_resize(self);
             crate::slfg::resizing();
             // Not the window shown in any more: until a swap chain is made
             // for another, the helpers that read it find none.
@@ -19510,12 +19549,21 @@ impl Host {
         if (p.width, p.height, p.format) != (width, height, format) {
             // Presents sent ahead hold back buffers until they have run.
             settle_now(WHY_SYNC);
-            crate::dlssfg::before_resize();
+            crate::dlssfg::before_resize(self);
             crate::slfg::resizing();
-            // SAFETY: no back buffer is held; every submission was waited for.
-            let resized = unsafe {
-                p.swap_chain
-                    .ResizeBuffers(buffers(), width, height, format, swap_chain_flags())
+            // (On the queue frame generation's pictures are shown from, which a plain resize does not name.)
+            let on = |own| crate::dlssfg::own::put_on(self, &p.swap_chain, own, [width, height], format, (buffers(), swap_chain_flags()));
+            let resized = if p.own_queue && on(true) {
+                Ok(())
+            } else if p.own_queue && on(false) {
+                p.own_queue = false;
+                Ok(())
+            } else {
+                // SAFETY: no back buffer is held; every submission was waited for.
+                unsafe {
+                    p.swap_chain
+                        .ResizeBuffers(buffers(), width, height, format, swap_chain_flags())
+                }
             };
             match resized {
                 Ok(()) => {
@@ -19547,12 +19595,31 @@ impl Host {
         // Streamline's frame generation (`crate::slfg`): the swap chain is
         // its own and generates at our present; hle's own stays out.
         let streamline = crate::slfg::live();
-        if !again
-            && !streamline
-            && crate::dlssfg::present(self, &p.swap_chain, shown, &laid, [own.0, own.1], [width, height], format, read_now)
-        {
-            p.meter.frame(p.hwnd);
-            return Some(false);
+        // The queue the swap chain is on: the graphics queue, or frame generation's own while its pictures are shown
+        // there (`crate::dlssfg::own`). Its buffers are written on that queue only: whatever is shown below goes by the
+        // graphics queue, so the swap chain goes back to it first.
+        let to_queue = |p: &mut Presenter, own: bool| {
+            settle_now(WHY_SYNC);
+            crate::dlssfg::before_resize(self);
+            let size = [p.width, p.height];
+            if crate::dlssfg::own::put_on(self, &p.swap_chain, own, size, p.format, (buffers(), swap_chain_flags())) {
+                p.own_queue = own;
+                crate::hdr::apply_swap_chain(&p.swap_chain, p.format);
+            }
+            p.own_queue == own
+        };
+        if !again && !streamline {
+            let own_queue = !read_now && crate::dlssfg::own::wanted();
+            if own_queue != p.own_queue {
+                to_queue(p, own_queue);
+            }
+            if crate::dlssfg::present(self, &p.swap_chain, shown, &laid, [own.0, own.1], ([width, height], format), read_now, p.own_queue) {
+                p.meter.frame(p.hwnd);
+                return Some(false);
+            }
+        }
+        if p.own_queue && !to_queue(p, false) {
+            return None;
         }
         // SAFETY: our swap chain, list and a live source texture.
         unsafe {
@@ -19857,6 +19924,7 @@ impl Host {
                 ahead: Vec::new(),
                 hwnd,
                 meter: Meter::new(),
+                own_queue: false,
             })
         }
     }
