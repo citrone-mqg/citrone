@@ -9,9 +9,11 @@
 
 **Console code, running natively on your PC.**
 
-Citrone is a translation layer for Windows, tuned for AMD Radeon and Ryzen. The game's own x86-64 code runs directly on
-your processor. Around it, Citrone provides the system services it expects, turns its graphics commands into Direct3D 12
-and recompiles its shaders for your card. Nothing is interpreted, and there is no virtual console in between.
+Citrone is making a console game native on Windows, piece by piece. It is tuned on AMD Radeon and Ryzen, and tested on
+NVIDIA too. The game's own x86-64 code already runs directly on your processor, and most of the system functions it calls
+are Windows' own. Its graphics commands become Direct3D 12 and its shaders are recompiled for your card. What it still
+does the console's way is being replaced, one step at a time, with the way a PC does it. Nothing is interpreted, and there
+is no virtual console in between.
 
 ## Install
 
@@ -51,9 +53,9 @@ irm https://raw.githubusercontent.com/citrone-mqg/citrone/main/Install-Citrone.c
 
 </details>
 
-| 52 fps | 0 | 1 script | 0 programs to download |
+| 44 fps | 1 | 1 script | 0 programs to download |
 |:---:|:---:|:---:|:---:|
-| average over 21 minutes of play, menus and map left out, 1440p, no generated frames | errors in the log of that match | you can read all of it, then it builds everything on your PC | only source code is here |
+| average over 43 minutes of play in busy scenes, menus and map left out, 1440p, no generated frames | error in the log of that match | you can read all of it, then it builds everything on your PC | only source code is here |
 
 [Performance](#performance) · [What we built](#what-we-built) · [First start](#first-start) ·
 [Questions](#questions) · [Safety](#safety) · [Origins](#origins)
@@ -63,7 +65,7 @@ irm https://raw.githubusercontent.com/citrone-mqg/citrone/main/Install-Citrone.c
 - **One window for everything.** The launcher finds the game's folder, checks the PC, gets what is missing with one click
   and says in plain words what each setting does.
 - **Shaders before play, not during it.** Every one is made ahead at the first start, while a panel counts them and says
-  how long is left. In the long match below, 4 frames out of 68,000 took more than 50 ms.
+  how long is left. In the two longest matches below, 18 frames out of 184,000 took more than 50 ms.
 - **Your saves are safe.** A page of its own with a history, backups and undo.
 - **Settings without leaving the game.** **F10** opens them at the left edge and leaves the game in view: find an option by
   name, compare before and after, and a risky one goes back by itself. **F9** goes from the frame rate alone to one line to
@@ -72,32 +74,37 @@ irm https://raw.githubusercontent.com/citrone-mqg/citrone/main/Install-Citrone.c
 
 ## Performance
 
-Three matches on the same PC, read from the engine's own logs. **Generated frames are not counted, and neither are menus,
+Four matches on the same PC, read from the engine's own logs. **Generated frames are not counted, and neither are menus,
 the map and loading**: they run at about twice the speed of the game and would raise every average.
 
-| | Long match | Short match | Citrone 1.0.0, built from this page |
-|---|---:|---:|---:|
-| Time in play | 21 min 38 s | 1 min 21 s | 46 s |
-| **Average** | **52 fps** | **65 fps** | **56 fps** |
-| Median | 54 fps | 65 fps | 57 fps |
-| 1% low | 27 fps | 48 fps | 38 fps |
-| 0.1% low | 15 fps | 31 fps | 31 fps |
-| Slowest five seconds | 32 fps | 64 fps | 49 fps |
-| Longest frame | 1.5 s, once | 36 ms | 34 ms |
-| Start to the title's menu | 15 s | 25 s | 22 s |
-| Errors in the log | 0 | 0 | 0 |
+| | Latest match, busy scenes | Long match | Short match | Citrone 1.0.0, built from this page |
+|---|---:|---:|---:|---:|
+| Time in play | 43 min 42 s | 21 min 38 s | 1 min 21 s | 46 s |
+| **Average** | **44 fps** | **52 fps** | **65 fps** | **56 fps** |
+| Median | 45 fps | 54 fps | 65 fps | 57 fps |
+| 1% low | 27 fps | 27 fps | 48 fps | 38 fps |
+| 0.1% low | 22 fps | 15 fps | 31 fps | 31 fps |
+| Slowest five seconds | 30 fps | 32 fps | 64 fps | 49 fps |
+| Longest frame | 80 ms | 1.5 s, once | 36 ms | 34 ms |
+| Start to the title's menu | 12 min, making every shader | 15 s | 25 s | 22 s |
+| Errors in the log | 1 | 0 | 0 | 0 |
 
 **The PC.** Radeon RX 7900 XTX (24 GB), Ryzen 9 5900X, 32 GB of RAM, Windows 11, 2560x1440, HDR, FSR 4 at native
-resolution, ray-traced shadows on low, 2026-12-30 and 31. Options of the launcher's Lab were on: a new install has them off.
+resolution, ray-traced shadows on low, 2026-12-30 to 2027-01-01. Options of the launcher's Lab were on: a new
+install has them off.
 
-![Frames per second over the long match: 52 on average over 21 minutes of play, menus and map left out](docs/images/fps-long-match.png)
+![Frames per second over the latest match: 44 on average over 43 minutes of play, menus and map left out](docs/images/fps-long-match.png)
 
-**How to read it.** The matches took different roads, so they are not a comparison between versions. Expect several frames
-a second of difference from one to the next, more in the dense parts of the city. The long match had one pause of 1.5 s
-whose cause is not known yet.
+**How to read it.** The matches took different roads, so they are not a comparison between versions. Expect several
+frames a second of difference from one to the next, more in the dense parts of the city. The latest match was in busier
+scenes, 7,866 draws a frame against 5,101 in the long one (medians), and ran a test build: 1.0.6 plus changes that are
+not out yet. It made every shader at its start, hence the 12 minutes. Its one error: a copy from the game's memory took
+in 312 bytes that the card had taken over in the same frame. Whether it showed in the picture is not known. The long
+match had one pause of 1.5 s whose cause is not known yet.
 
-**Where the memory goes**, from the F9 panel in the third match: 11.0 GB of video memory in use out of a budget of 23.2.
-Texture objects 3.3 GB, streamed textures 2.3, ray tracing 1.3, the title's memory copies 1.3, everything else 2.8.
+**Where the memory goes**, from the F9 panel in the Citrone 1.0.0 match: 11.0 GB of video memory in use out of a budget
+of 23.2. Texture objects 3.3 GB, streamed textures 2.3, ray tracing 1.3, the title's memory copies 1.3, everything else
+2.8.
 
 ## What we built
 
