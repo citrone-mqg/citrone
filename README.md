@@ -53,41 +53,121 @@ irm https://raw.githubusercontent.com/citrone-mqg/citrone/main/Install-Citrone.c
 
 </details>
 
-| 44 fps | 1 | 1 script | 0 programs to download |
+| 44 fps | 0.72 → 0.04 ms | 417 of 587 | 0 programs to download |
 |:---:|:---:|:---:|:---:|
-| average over 43 minutes of play in busy scenes, menus and map left out, 1440p, no generated frames | error in the log of that match | you can read all of it, then it builds everything on your PC | only source code is here |
+| average over 43 minutes of play in busy scenes, menus and map left out, 1440p, no generated frames | the card's time to pick the light probes' rays, rewritten by hand, same output, at the test bench | system functions the game asks for that are Windows' own | only source code is here: one script you can read builds it on your PC |
 
-[Performance](#performance) · [What we built](#what-we-built) · [First start](#first-start) ·
+[What we built](#what-we-built) · [How native it is](#how-native-it-is-today) · [Performance](#performance) · [First start](#first-start) ·
 [Questions](#questions) · [Safety](#safety) · [Origins](#origins)
 
 ## Why Citrone
 
-- **One window for everything.** The launcher finds the game's folder, checks the PC, gets what is missing with one click
-  and says in plain words what each setting does.
+- **Work done for a PC's hardware.** The heaviest console programs are written again for your card, drawing is prepared
+  with fewer locks and copies, and saving no longer has to hold a frame up. Part is on for everybody, part is there
+  [to try](docs/settings.md#faster-ways-to-try).
+- **The same picture.** Over the 1,546 programs compared in their shorter form, no result moved farther from the console's.
+  What was wrong on screen is fixed at its cause: the far lights that blinked at night now stay on.
 - **Shaders before play, not during it.** Every one is made ahead at the first start, while a panel counts them and says
-  how long is left. In the two longest matches below, 18 frames out of 184,000 took more than 50 ms.
-- **Your saves are safe.** A page of its own with a history, backups and undo.
-- **Settings without leaving the game.** **F10** opens them at the left edge and leaves the game in view: find an option by
-  name, compare before and after, and a risky one goes back by itself. **F9** goes from the frame rate alone to one line to
-  a full panel that says what limits it.
+  how long is left. In the two matches below, 18 frames out of 184,000 took more than 50 ms.
+- **Easy to live with.** One window finds the game, checks the PC and gets what is missing with one click. **F10** changes
+  settings without leaving the game, **F9** says what limits it, and your saves have a history, backups and undo.
 - **Nothing hidden.** No `.exe`, no `.dll`, no zip. The installer is a text file, printed in full on this page.
+
+## What we built
+
+Citrone stands on an open-source project and includes work from its community ([Origins](#origins)). Everything in this
+part was written here.
+
+**On the graphics card: console programs written again for the PC**
+
+| What | Before | Now |
+|---|---:|---:|
+| The program that picks the rays of the light probes, rewritten by hand | 97,752 instructions, 0.72 ms | **8,014 instructions, 0.04 ms** |
+| The heaviest shaders of a frame, in shorter forms | | **1.4 to 1.9 ms less** of the card's time |
+| Shader code the card loads at each change of pipeline, in the city | 40.7 KB | **31.7 KB** |
+
+The picture is the measure. The rewritten program gave the same output in 30 scenes, and the shorter forms in all of the
+303 pixel and 178 compute programs compared on the card. The third row writes what the console does in one instruction as
+the card's own single instruction: over 1,546 pixel and compute programs, compared on the processor, no result is farther
+from the console's than it was before. Times are from a test bench with made-up data, not from play; in busy scenes the
+processor sets the pace, and less of them reaches the frame rate. For AMD cards, tried on an RX 7900 XTX only.
+
+**On the processor: shorter frames, fewer hitches**
+
+| What | Before | Now |
+|---|---:|---:|
+| Many textures arriving at once: one thread makes the memory for all, not each its own | about 200 ms with twelve threads | **about 10 ms** |
+| The game saves: written beside the frame, not inside it | the frame 15 to 56 ms longer | **about 2 ms longer** |
+| The pad, read when the game asks for it | 4.7 ms old | **0.04 ms old** |
+| Drawing prepared with fewer locks, copies and allocations | | **0.30 ms a frame less**, 0.70 when driving |
+| The tables of every draw kept in memory just used | | **0.18 ms a frame less**, 0.32 when driving |
+| Texture uploads sent with the game's own work | | **0.38 ms a frame less** on foot |
+
+The first is from a test bench. The last three were measured inside one match, turning each on and off every two seconds.
+
+**In the picture**
+
+- Far building lights stay on at night. Some blinked: a draw could start before the card had counted what to draw.
+- The horizon no longer waves. It was the game's own heat haze, bending far trees and houses; one switch brings it back.
+- The detail distance you choose is kept. The game used to put its own back.
+
+**Against crashes and lost work**
+
+- No set of ray-traced objects is ever empty: an empty one could make the graphics driver lose the card at the first world
+  load. Each now also holds an object too small for any ray to hit.
+- A first start closed early loses nothing: the game says "Saving before closing" and goes on from there the next time.
+
+**What is on.** The texture memory, the picture and the crash fixes are on for everybody. The rest are switches in the
+launcher's Lab, off until you turn them on.
+
+<details>
+<summary><b>The launcher, the F10 menu and the F9 counter</b></summary>
+
+- One large button on Home that says what a click will do, with what is missing beside it and a button for each thing.
+- A search over every setting. Each row says what the engine really gets and why, its default and the hardware it is for.
+- Presets made from a scan of the card, the processor and the RAM, with one for PCs with 16 GB or less.
+- After a crash, the cause in plain words when it is known, and the repairs beside it.
+- After each match, a report: frame rate, slowest moments, and what to change on this PC.
+- A Saves page that works like the game's own slots, with history, backups and undo.
+- Updates you can skip, and a way back to the version before.
+- Folders in one place: use another copy of the game, check its files, move Citrone to another disk, uninstall it.
+- **F10**: mouse, keyboard or pad, search by name, three picture styles, stick curves and dead zones, and the picture
+  before and after your changes.
+- **F9**: three sizes, with the card's memory and the last minute's frames. Generated frames are never added in.
+- A panel that counts the shaders being made, with the pace and the time left.
+- Italian everywhere.
+
+</details>
+
+## How native it is today
+
+This is the whole project, the community's part included.
+
+| Part of the game | How it runs on your PC |
+|---|---|
+| Its own code, x86-64 | directly on your processor, nothing interpreted |
+| The 587 system functions it asks for | 417 are Windows' own, 98 are code in this repository, 72 are in the game's own files; none is missing |
+| Its shaders | recompiled for your card, before play |
+| Its graphics commands | turned into Direct3D 12 |
+
+The last two are where the console's way is still followed most, and where the work goes on.
 
 ## Performance
 
-Four matches on the same PC, read from the engine's own logs. **Generated frames are not counted, and neither are menus,
-the map and loading**: they run at about twice the speed of the game and would raise every average.
+Two long matches on the same PC, read from the engine's own logs. **Generated frames are not counted, and neither are menus,
+the map and loading**: they run faster than the game and would raise every average.
 
-| | Latest match, busy scenes | Long match | Short match | Citrone 1.0.0, built from this page |
-|---|---:|---:|---:|---:|
-| Time in play | 43 min 42 s | 21 min 38 s | 1 min 21 s | 46 s |
-| **Average** | **44 fps** | **52 fps** | **65 fps** | **56 fps** |
-| Median | 45 fps | 54 fps | 65 fps | 57 fps |
-| 1% low | 27 fps | 27 fps | 48 fps | 38 fps |
-| 0.1% low | 22 fps | 15 fps | 31 fps | 31 fps |
-| Slowest five seconds | 30 fps | 32 fps | 64 fps | 49 fps |
-| Longest frame | 80 ms | 1.5 s, once | 36 ms | 34 ms |
-| Start to the title's menu | 12 min, making every shader | 15 s | 25 s | 22 s |
-| Errors in the log | 1 | 0 | 0 | 0 |
+| | Latest match, busy scenes | Long match |
+|---|---:|---:|
+| Time in play | 43 min 42 s | 21 min 38 s |
+| **Average** | **44 fps** | **52 fps** |
+| Median | 45 fps | 54 fps |
+| 1% low | 27 fps | 27 fps |
+| 0.1% low | 22 fps | 15 fps |
+| Slowest five seconds | 30 fps | 32 fps |
+| Longest frame | 80 ms | 1.5 s, once |
+| Start to the title's menu | 12 min, making every shader | 15 s |
+| Errors in the log | 1 | 0 |
 
 **The PC.** Radeon RX 7900 XTX (24 GB), Ryzen 9 5900X, 32 GB of RAM, Windows 11, 2560x1440, HDR, FSR 4 at native
 resolution, ray-traced shadows on low, 2026-12-30 to 2027-01-01. Options of the launcher's Lab were on: a new
@@ -95,59 +175,16 @@ install has them off.
 
 ![Frames per second over the latest match: 44 on average over 43 minutes of play, menus and map left out](docs/images/fps-long-match.png)
 
-**How to read it.** The matches took different roads, so they are not a comparison between versions. Expect several
+**How to read it.** The two took different roads, so they are not a comparison between versions. Expect several
 frames a second of difference from one to the next, more in the dense parts of the city. The latest match was in busier
 scenes, 7,866 draws a frame against 5,101 in the long one (medians), and ran a test build: 1.0.6 plus changes that are
 not out yet. It made every shader at its start, hence the 12 minutes. Its one error: a copy from the game's memory took
 in 312 bytes that the card had taken over in the same frame. Whether it showed in the picture is not known. The long
 match had one pause of 1.5 s whose cause is not known yet.
 
-**Where the memory goes**, from the F9 panel in the Citrone 1.0.0 match: 11.0 GB of video memory in use out of a budget
+**Where the memory goes**, from the F9 panel in a short match of Citrone 1.0.0: 11.0 GB of video memory in use out of a budget
 of 23.2. Texture objects 3.3 GB, streamed textures 2.3, ray tracing 1.3, the title's memory copies 1.3, everything else
 2.8.
-
-## What we built
-
-Citrone stands on an open-source project and on the work of its community ([Origins](#origins)). This part is ours.
-
-**The launcher**
-
-- One large button on Home that says what a click will do, with what is missing beside it and a button for each thing,
-  checked before it is put in place.
-- A search over every setting, and each row says what the engine really gets and why.
-- After a crash, the cause in plain words when it is known, and the repairs beside it.
-- Updates you can skip, and a way back to the version before.
-- Folders in one place: use another copy of the game, check its files, move Citrone to another disk, uninstall it.
-- Settings in plain words, each with its default and the hardware it is for.
-- Presets made from a scan of the card, the processor and the RAM, with one for PCs with 16 GB or less.
-- A Saves page that works like the game's own slots, with history, backups and undo.
-- A report after each match: frame rate, slowest moments, and what to change on this PC.
-- The Lab: each new idea is a switch of its own, off by default, and can be turned off alone.
-
-**The first start**
-
-- Shaders and pipelines made ahead, with a panel that shows the count, the pace and the time left.
-- Closing early loses nothing: the game says "Saving before closing" and goes on from there the next time.
-
-**Frame time.** Each of these is a switch in the Lab, measured by turning it on and off every two seconds inside the same match:
-
-| Change | Saved per frame |
-|---|---:|
-| Heaps held once, shorter command lists, streaming buffers used again | 0.30 ms (0.70 ms when driving) |
-| Shader tables written when they are bound | 0.18 ms (0.32 ms when driving) |
-| Preparation work done together | 0.38 ms on foot |
-
-**Picture and play**
-
-- Far building lights that stay on at night.
-- A horizon that no longer waves.
-- Shorter shader forms, and saves written with no hitch, both as switches in the Lab.
-- The **F10** menu: mouse, keyboard or pad, search by name, three picture styles, stick curves and dead zones, and the
-  picture before and after your changes.
-- A counter on **F9** in three sizes, with the card's memory and the last minute's frames. Generated frames are never added in.
-- Italian everywhere.
-
-2,344 automated tests passed on this version (2026-12-31).
 
 ## What the installer does
 
@@ -420,7 +457,8 @@ Get-FileHash "$HOME\Downloads\Install-Citrone.cmd"
 VirusTotal's report on this very file, 2027-01-01: [0 detections out of 62 engines](https://www.virustotal.com/gui/file/504d1d3b8c9e8adc6b8318591f16930bfcc4198b9851b49387d59ed307b48013).
 
 **Check the source.** Everything that is built is in this repository. The commit your copy was built
-from is in the launcher's **Update** page and on the first lines of the log.
+from is in the launcher's **Update** page and on the first lines of the log. On version 1.0.6, 2,157 automated tests of
+the engine, 149 of the launcher and 50 of its page passed (2027-01-01).
 
 **Do it by hand**, if you would rather not run a script. With Git, Rust and the C++ tools installed, these are the same
 steps:
@@ -472,9 +510,10 @@ driver. Later starts load them from the disk.
 
 **The guides**
 
+- [Settings](docs/settings.md): the ones that change how the game runs and looks, and the faster ways to try.
 - [Controls](docs/controls-and-input.md): keys, DualSense, other pads.
 - [When something goes wrong](docs/troubleshooting-and-crashes.md): by what you see, with the exit codes.
-- [Every setting of the engine](docs/environment-variables.md). Folders can be moved in `hle.toml` (`game_dir`,
+- [Every setting of the engine](docs/environment-variables.md), most of them for tests. Folders can be moved in `hle.toml` (`game_dir`,
   `cache_dir`, `data_dir`).
 
 ## Questions
@@ -521,11 +560,9 @@ name Citrone has nothing to do with emulators of similar names.
 
 ## Origins
 
-Citrone is a modified version of an existing GPL-3.0 open-source project, and it includes changes written by other people
-of its community. Their authorship is not ours and we claim no credit for it: the translation layer itself, the FSR, DLSS
-and frame generation integration, the PC controls, the frame-rate unlock and many fixes are theirs. [What we
-built](#what-we-built) lists what was written here, and [CHANGELOG.md](CHANGELOG.md) marks the community's work entry by
-entry. Code brought over from other projects keeps its licence notice in the file it is in.
+Citrone is a modified version of an existing open-source project under the GPL-3.0, and it includes work by other people
+of its community. That work is theirs and we claim no credit for it. [What we built](#what-we-built) lists only what was
+written here. Code brought over from other projects keeps its licence notice in the file it is in.
 
 License: [GPL-3.0-or-later](LICENSE). This project's own changes were made with [Claude
 Code](https://claude.com/claude-code). Maintained by **citrone-mqg**.
